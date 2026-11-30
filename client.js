@@ -1432,6 +1432,9 @@ window.__ModuleLoader__.load({
       const [message, setMessage] = useState('');
       useEffect(() => { setDraft(clonePricing(pricing)); }, [pricingKey]);
       const fields = [['hit', 'pricing.cache'], ['miss', 'pricing.input'], ['out', 'pricing.output']];
+      // The visible label is translated below; the screen-reader label needs the
+      // same lookup, not the raw dictionary key.
+      const fieldText = (field) => t(fields.find(([name]) => name === field)[1]);
       const buttonStyle = { color: C.text, background: C.layer2, border: `1px solid ${C.border}`, padding: '5px 12px', borderRadius: 5, cursor: 'pointer' };
       const priceInput = (model, modelIndex, field, offset) => h('input', {
         key: offset,
@@ -1439,7 +1442,7 @@ window.__ModuleLoader__.load({
         min: 0,
         step: 'any',
         inputMode: 'decimal',
-        'aria-label': `${model.label} ${fields.find(([name]) => name === field)[1]} ${offset ? t('pricing.peak') : t('pricing.valley')}`,
+        'aria-label': `${model.label} ${fieldText(field)} ${offset ? t('pricing.peak') : t('pricing.valley')}`,
         value: model[field][offset],
         onChange: (event) => {
           const raw = event.target.value;
@@ -1866,8 +1869,10 @@ window.__ModuleLoader__.load({
           { style: { display: 'flex', alignItems: 'flex-end', gap: 10, flexWrap: 'wrap' } },
           h(
             'div',
-            { style: { display: 'flex', flexDirection: 'column', gap: 1, flex: 1 } },
-            h('h2', { style: { margin: 0, fontSize: 16, fontWeight: 600 } }, t('page.title')),
+            // Keep the title from being squeezed into a one-character column on
+            // narrow screens: a real basis sends the controls to the next row.
+            { style: { display: 'flex', flexDirection: 'column', gap: 1, flex: '1 1 240px', minWidth: 0 } },
+            h('h2', { style: { margin: 0, fontSize: 16, fontWeight: 600, whiteSpace: 'nowrap' } }, t('page.title')),
             h('span', { style: { fontSize: 11.5, color: C.text2 } }, t('page.subtitle')),
           ),
           h(

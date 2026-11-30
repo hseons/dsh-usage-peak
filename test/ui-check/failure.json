@@ -1,0 +1,20 @@
+{
+  "name": "dsh-usage-peak 1.7.x · /data 失败态",
+  "baseUrl": "http://127.0.0.1:59312",
+  "timeout": 30000,
+  "ignoreUrls": ["__beauticode", "/plugins/events"],
+  "failOn": { "httpError": false },
+  "steps": [
+    { "goto": "/" },
+    { "click": "[data-usage-widget]", "labelText": "打开用量面板" },
+    { "waitForText": "读取失败" },
+    { "expectVisible": "loc=role:button[name=\"重试\"]" },
+    {
+      "evaluate": {
+        "name": "失败态给出原因与重试入口",
+        "fn": "(() => { const text = document.body.innerText; if (!text.includes('读取失败')) throw new Error('error copy missing'); if (text.includes('本月累计')) throw new Error('stale dashboard rendered on failed feed'); const retry = [...document.querySelectorAll('button')].some((node) => node.innerText.trim() === '重试'); if (!retry) throw new Error('retry button missing'); return true; })()"
+      }
+    },
+    { "screenshot": "failure-401" }
+  ]
+}

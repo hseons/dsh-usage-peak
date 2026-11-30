@@ -1,0 +1,23 @@
+{
+  "name": "dsh-usage-peak 1.7.x · 窄屏 390×844",
+  "baseUrl": "http://127.0.0.1:59312",
+  "timeout": 30000,
+  "viewport": { "width": 390, "height": 844, "mobile": true, "deviceScaleFactor": 2 },
+  "ignoreUrls": ["__beauticode", "/plugins/events"],
+  "steps": [
+    { "goto": "/" },
+    { "click": "[aria-label=\"打开侧边栏\"]", "labelText": "打开窄屏侧栏抽屉" },
+    { "waitFor": "[data-usage-widget]" },
+    { "click": "[data-usage-widget]", "labelText": "打开用量面板" },
+    { "waitForText": "本月累计" },
+    { "press": "Escape" },
+    { "wait": 400 },
+    {
+      "evaluate": {
+        "name": "窄屏无横向溢出且标题不折行",
+        "fn": "(() => { const overflow = Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth; const h2 = [...document.querySelectorAll('h2')].find((node) => node.innerText.trim() === '用量仪表盘'); const month = document.body.innerText.match(/本月累计\\s*¥[\\d,]+\\.[\\d]{2}/); if (innerWidth !== 390) throw new Error('viewport override lost: ' + innerWidth); if (overflow > 1) throw new Error('horizontal overflow: ' + overflow); if (!h2) throw new Error('dashboard title missing'); if (h2.getBoundingClientRect().height > 26) throw new Error('dashboard title wrapped: ' + h2.getBoundingClientRect().height); if (!month) throw new Error('month row missing'); return { width: innerWidth, overflow, titleWidth: Math.round(h2.getBoundingClientRect().width), titleHeight: Math.round(h2.getBoundingClientRect().height), month: month[0] }; })()"
+      }
+    },
+    { "screenshot": "narrow-390x844" }
+  ]
+}

@@ -109,6 +109,9 @@ test('client uses valid CSS color mixing and native keyboard buttons', () => {
   assert.doesNotMatch(source, /\$\{(?:C\.\w+|walletTone|props\.tone)\}(?:14|1a|22)/);
   assert.match(source, /onClick: \(\) => onSelect\(project.key\)/);
   assert.match(source, /'aria-label': t\('projects.clear'\)/);
+  // Price inputs are named by their visible field label, never by the raw key.
+  assert.match(source, /'aria-label': `\$\{model\.label\} \$\{fieldText\(field\)\}/);
+  assert.doesNotMatch(source, /'aria-label': `\$\{model\.label\} \$\{fields\.find/);
   assert.match(source, /window.addEventListener\('storage', sync\)/);
 });
 

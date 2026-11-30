@@ -1,0 +1,69 @@
+{
+  "name": "dsh-usage-peak 1.7.x · 旧入口（CSV / 项目下钻 / 价目表）",
+  "baseUrl": "http://127.0.0.1:59312",
+  "timeout": 30000,
+  "ignoreUrls": [
+    "__beauticode",
+    "/plugins/events"
+  ],
+  "steps": [
+    {
+      "goto": "/"
+    },
+    {
+      "click": "[data-usage-widget]",
+      "labelText": "打开用量面板"
+    },
+    {
+      "waitForText": "导出 CSV"
+    },
+    {
+      "click": "text=导出 CSV",
+      "labelText": "导出 14 天 CSV"
+    },
+    {
+      "wait": 500
+    },
+    {
+      "click": "table tbody tr:first-child button[title]",
+      "labelText": "下钻第一个项目"
+    },
+    {
+      "waitFor": "[aria-label=\"清除项目筛选\"]"
+    },
+    {
+      "wait": 900
+    },
+    {
+      "waitForText": "本月累计"
+    },
+    {
+      "evaluate": {
+        "name": "项目下钻生效且面板仍有月度行",
+        "fn": "(() => { const text = document.body.innerText; const clear = document.querySelector('[aria-label=\"清除项目筛选\"]'); const month = text.match(/本月累计\\s*¥[\\d,]+\\.[\\d]{2}/); if (!clear) throw new Error('drill-down clear button missing'); if (!month) throw new Error('month row missing after drill-down'); if (!text.includes('default-workspace')) throw new Error('selected project name missing'); return { month: month[0] }; })()"
+      }
+    },
+    {
+      "evaluate": {
+        "name": "价目输入的可读标签已翻译",
+        "fn": "(() => { const labels = [...document.querySelectorAll('input[type=number][aria-label]')].map((node) => node.getAttribute('aria-label')); const raw = labels.filter((label) => label.includes('pricing.')); if (labels.length < 6) throw new Error('price inputs missing: ' + labels.length); if (raw.length) throw new Error('untranslated aria-label: ' + raw.join(', ')); return labels.slice(0, 2); })()"
+      }
+    },
+    {
+      "click": "text=保存价目",
+      "labelText": "保存自定义价目"
+    },
+    {
+      "waitForText": "已应用自定义价目"
+    },
+    {
+      "evaluate": {
+        "name": "价目保存后全局面板同步",
+        "fn": "(() => { const text = document.body.innerText; if (!text.includes('已应用自定义价目；当前页面所有面板同步生效。')) throw new Error('save confirmation missing'); if (!/本月累计\\s*¥[\\d,]+\\.[\\d]{2}/.test(text)) throw new Error('month row disappeared after save'); return true; })()"
+      }
+    },
+    {
+      "screenshot": "legacy"
+    }
+  ]
+}
