@@ -89,9 +89,11 @@
 
 - `node 22/24 × ubuntu/macos`：`npm test`、`npm run check`、`npm pack --dry-run`；PR 必过。现在 49 条测试只在本地跑过，宿主升级（0.2.2-rc.5 → 下一版）没有自动闸门。
 
-### 10. UI 巡检纳入交付流程
+### 10. UI 巡检纳入交付流程 — 已完成（1.7.3）
 
-- 用 `~/code/project-checks/ui-check` 跑四条 flow：主路径（胶囊 → 面板）、旧入口（CSV / 项目下钻）、窄屏 390×844、失败态（`/data` 401 / 空数据）。报告落 `ui-check-report/<日期>/`，`report.md` 必须 PASS。
+- 实际做法：`npm run uicheck`（`test/ui-check/run.mjs`）一条命令起临时 DSH Web（`--port 0`），从启动日志取端口与 root token，用 `/?token=…` 换会话 cookie 自检 `/data`，再跑四条 flow（主路径 / 旧入口 / 窄屏 390×844 / 失败态），跑完关掉临时实例。报告落 `ui-check-report/<时间戳>/`，`report.md` 必须 PASS。
+- 与最初计划的两处差异：失败态没走「env 开关注入 401」，改用 CDP `Network.setBlockedURLs` 在浏览器层拦 `/plugin/dsh-usage-peak/data*`，发布代码里不留 test hook；真浏览器 job 需要 macOS + 已登录 GUI 会话（ego lite 只有 macOS/Windows 安装包），因此 `ui-check.yml` 是手动触发的 self-hosted job，而 flow 配置本身由 `test/ui-check-flow.test.js` 在 `ci.yml` 里守。
+- 验收：`npm run check` 64 条全绿；`npm run uicheck` 四 flow 全 PASS；退出码分支（SKIP 0 / `--require` 2 / `--only` 不匹配 2）各验一次。
 
 ### 11. 口径文档 `docs/data-model.md`
 
@@ -106,7 +108,7 @@
 1. **第一刀：1 + 2 合并提交**（都在重写 `collectTurns`，一次改完，避免两次动同一段热路径）。
 2. 3（账本口径）→ 4（价目核对，需人工确认官网）。
 3. 5（缓存 ROI，最便宜、最有说服力）→ 6（月末预测）→ 7（会话排行）→ 8（周同比）。
-4. 9 → 10 → 11 → 12 收尾，随 v1.8.0 发版（npm + GitHub tag + 市场条目同步）。
+4. 9（已随 1.7.1 完成）→ 10（已随 1.7.3 完成）→ 11 → 12 收尾，随 v1.8.0 发版（npm + GitHub tag + 市场条目同步）。
 
 总计约 3.5 个工作日，按版本切三刀，每刀独立可发。
 
