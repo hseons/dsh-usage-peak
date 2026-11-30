@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.0
+
+- 冷启动不再每次重解 148 个会话文件：解析结果按文件持久化到 `~/.dsh/cache/dsh-usage-peak/index.json`（key 为绝对路径，值为 `mtime`/大小/项目/紧凑行数组），命中后用 `mtime` + 大小判断复用。本机实测 2,277 ms → 8 ms，`/data` 冷请求从 2.2 s 降到 44 ms。索引缺失、损坏、写入失败一律回退全量解析（索引坏了最多慢一次，不会少算钱）；超过 35 天的旧行自动裁剪，索引文件上限 20 MB，超限时按最久未写入的顺序淘汰。
+- 面板页脚新增扫描自述：`扫描 148 个会话 · 更新 1 · 25 ms`，索引损坏时标为琥珀色；悬停可看索引文件路径。
+- `/data` 新增 `scan` 字段（files/parsed/reused/failed/pruned/dropped/ms/index/wrote），把「这次到底读了多少」变成可核对的数据。
+- 新增 `npm run doctor` / `npm run doctor:json` / `node index.js --doctor [--json]`：输出会话根目录、解析/复用/失败/裁剪计数、索引大小与来源、模型分布、账本状态、节假日覆盖。用来区分「今天真的没花钱」和「日志根本没读到」。
+- 空态不再假装成 ¥0：没有任何会话文件时返回 `no-sessions` 警告；索引损坏时返回 `index-corrupt` 警告。
+- 账本滞后可见：鲸鱼记账本由另一个工具写入，可能停在昨天或当日花费 0。现在 `ledger` 带 `stale` 与 `staleReason`（`date-mismatch` / `zero-today` / `stale-file`），面板在余额旁给出「账本今日未更新，花费以会话日志为准」，不再把滞后的 ¥0 当成事实。本机当前就是这个状态（日志今日 ¥4.97，账本 todayUsage=0）。
+- 新增「缓存省下」KPI：缓存命中的 tokens 若按未命中价计会多花的钱，近 7 天合计放在悬停提示里；`/data` 的 `today`/`week` 与 CSV 的 `cache_saved` 列同步输出。
+- 测试 49 → 55 条：索引复用/只重解变化文件/索引损坏回退/按传入 `now` 裁剪旧行/任意价目下的缓存节省/空态原因/账本三种滞后原因。
+
 ## 1.6.7
 
 - 修复 1.6.6 漏掉的一半：`priceFor` 原先只凭子串判价，`gemini-2.5-flash`、`gpt-5-pro` 这类第三方模型只要名字里带 flash/pro 就会命中 DeepSeek 价目，继续冒充 Flash/Pro 行。现在只有名字含 `deepseek` 的才按子串匹配（覆盖 `deepseek-v4-pro`、`DeepSeek-V4.1-Flash` 这类版本化命名），其余模型必须与别名完全相等（`flash`、`pro`）才命中，否则一律归入「其他」。

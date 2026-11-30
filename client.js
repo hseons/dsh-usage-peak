@@ -60,7 +60,12 @@ window.__ModuleLoader__.load({
         'warn.unknownMore': '等 {n} 个',
         'warn.pricingInvalid': '自定义价目参数无效，已回退默认价目',
         'warn.calendarMissing': '以下年份还没有节假日数据，峰谷按周一至周五计算：',
+        'warn.noSessions': '没有找到会话日志：先和模型对话一次，或检查 ~/.dsh/sessions',
+        'warn.indexCorrupt': '扫描索引已损坏，本次回退为全量解析',
+        'warn.ledgerStale': '账本今日未更新，花费以会话日志为准',
+        'warn.ledgerMismatch': '账本记录的不是今天，余额可能滞后',
         'footer.calendar': '峰谷已计入节假日与调休：',
+        'footer.scan': '扫描 {files} 个会话 · 更新 {parsed} · {ms} ms',
         'footer.star': '给个 Star',
         'range.7': '近 7 天',
         'range.14': '近 14 天',
@@ -81,6 +86,8 @@ window.__ModuleLoader__.load({
         'kpi.valleyCost': '谷',
         'kpi.saving': '谷时更省',
         'kpi.savingHint': '峰时按谷价计',
+        'kpi.cacheSaved': '缓存省下',
+        'kpi.cacheSavedHint': '命中价与未命中价的差额',
         'kpi.windowSaving': '近 7 天可省',
         'kpi.runway': '余额可撑',
         'kpi.runwayHint': '余额 ÷ 近 7 天日均',
@@ -198,7 +205,12 @@ window.__ModuleLoader__.load({
         'warn.unknownMore': 'and {n} more',
         'warn.pricingInvalid': 'Invalid custom pricing; reverted to the default price list',
         'warn.calendarMissing': 'No holiday data for these years, peak hours fall back to Mon-Fri:',
+        'warn.noSessions': 'No session logs found: talk to a model once, or check ~/.dsh/sessions',
+        'warn.indexCorrupt': 'The scan index was corrupt; this run re-parsed every session file',
+        'warn.ledgerStale': 'The ledger has not updated today; spend is read from session logs',
+        'warn.ledgerMismatch': 'The ledger is from another day; its balance may lag behind',
         'footer.calendar': 'Peak hours include holidays and makeup workdays:',
+        'footer.scan': 'scanned {files} sessions · {parsed} updated · {ms} ms',
         'footer.star': 'Star it',
         'range.7': 'Last 7 days',
         'range.14': 'Last 14 days',
@@ -219,6 +231,8 @@ window.__ModuleLoader__.load({
         'kpi.valleyCost': 'valley',
         'kpi.saving': 'Valley saving',
         'kpi.savingHint': 'peak tokens at valley price',
+        'kpi.cacheSaved': 'Cache saved',
+        'kpi.cacheSavedHint': 'hit price vs miss price',
         'kpi.windowSaving': '7d saving',
         'kpi.runway': 'Runway',
         'kpi.runwayHint': 'balance ÷ 7-day average',
@@ -1585,6 +1599,16 @@ window.__ModuleLoader__.load({
                 : null,
             ),
             h(Pill, null, `${today.calls || 0} ${t('unit.calls')} · ${tokens(today.tokens, t)} tokens`),
+            data.ledger && data.ledger.stale
+              ? h(
+                  'span',
+                  {
+                    style: { color: C.text3, fontSize: 11 },
+                    title: data.ledger.file || undefined,
+                  },
+                  data.ledger.staleReason === 'date-mismatch' ? t('warn.ledgerMismatch') : t('warn.ledgerStale'),
+                )
+              : null,
           ),
         );
 
@@ -1610,6 +1634,10 @@ window.__ModuleLoader__.load({
                         ? t('warn.pricingInvalid')
                         : warning.code === 'calendar-missing'
                         ? `${t('warn.calendarMissing')} ${(warning.years || []).join(' / ')}`
+                        : warning.code === 'no-sessions'
+                        ? t('warn.noSessions')
+                        : warning.code === 'index-corrupt'
+                        ? t('warn.indexCorrupt')
                         : String(warning.code || warning),
                 ),
               ),
@@ -1652,6 +1680,12 @@ window.__ModuleLoader__.load({
               value: yuan(today.savingIfValley),
               tone: C.valley,
               hint: `${t('kpi.windowSaving')} ${yuan(data.week.savingIfValley)}`,
+            }),
+            h(Kpi, {
+              label: t('kpi.cacheSaved'),
+              value: yuan(today.cacheSaved || 0),
+              tone: C.cache,
+              hint: `${t('kpi.windowSaving')} ${yuan((data.week && data.week.cacheSaved) || 0)} · ${t('kpi.cacheSavedHint')}`,
             }),
           ),
         );
@@ -1858,10 +1892,23 @@ window.__ModuleLoader__.load({
           },
           h(
             'span',
-            null,
+            { style: { display: 'inline-flex', gap: 10, flexWrap: 'wrap' } },
             data && data.calendar && data.calendar.years && data.calendar.years.length
-              ? `${t('footer.calendar')} ${data.calendar.years.join(' / ')}`
-              : '',
+              ? h('span', null, `${t('footer.calendar')} ${data.calendar.years.join(' / ')}`)
+              : null,
+            data && data.scan
+              ? h(
+                  'span',
+                  {
+                    title: data.scan.indexFile || undefined,
+                    style: data.scan.index === 'corrupt' ? { color: C.peak } : null,
+                  },
+                  t('footer.scan')
+                    .replace('{files}', String(data.scan.files || 0))
+                    .replace('{parsed}', String(data.scan.parsed || 0))
+                    .replace('{ms}', String(data.scan.ms || 0)),
+                )
+              : null,
           ),
           h(
             'div',

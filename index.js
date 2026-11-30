@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
 
 import { CALENDAR_YEARS, OFF_DAYS, WORKDAYS, hasCalendar, yearOf } from './holidays.js';
 
@@ -317,22 +318,164 @@ export function parseSessionTurns(text, project) {
 /* Aggregation                                                         */
 /* ------------------------------------------------------------------ */
 
-const fileCache = new Map(); // file -> { mtimeMs, size, turns }
 const snapshotCache = new Map(); // [window days, exact project key] -> { builtAt, payload }
+
+/* ------------------------------------------------------------------ */
+/* Scan index                                                          */
+/* ------------------------------------------------------------------ */
+
+// A cold process would otherwise re-decode every session file: 148 files cost
+// ~2.2 s on this machine and the log only grows. The index keeps the parsed
+// rows per file keyed by (mtime, size); unchanged files are reused without
+// touching zstd. Read/write failures fall back to a full scan — a stale cache
+// must never turn into missing data.
+const INDEX_VERSION = 2;
+const INDEX_MAX_BYTES = 20 * 1024 * 1024;
+// Rows older than this are dropped from the index; the widest window is 30 days.
+const INDEX_RETENTION_MS = 35 * DAY_MS;
+
+let indexHome = null;
+let indexLoaded = false;
+let indexSource = 'miss'; // how the current process obtained the index
+const fileIndex = new Map(); // absolute file -> { mtimeMs, size, project, rows }
+let lastScan = null;
+
+export function indexFilePath() {
+  return path.join(os.homedir(), '.dsh', 'cache', 'dsh-usage-peak', 'index.json');
+}
+
+export function getScanStats() {
+  return lastScan;
+}
+
+function resetIndexFor(home) {
+  if (indexHome === home) return;
+  indexHome = home;
+  indexLoaded = false;
+  indexSource = 'miss';
+  fileIndex.clear();
+}
+
+function cleanProject(value) {
+  if (!value || typeof value !== 'object') return null;
+  if (typeof value.key !== 'string') return null;
+  return { key: value.key, name: String(value.name ?? ''), path: String(value.path ?? '') };
+}
+
+// A row is [startedAt, model, inputTokens, cacheReadTokens, outputTokens].
+function isRow(row) {
+  return (
+    Array.isArray(row) &&
+    row.length === 5 &&
+    Number.isFinite(row[0]) &&
+    typeof row[1] === 'string' &&
+    Number.isFinite(row[2]) &&
+    Number.isFinite(row[3]) &&
+    Number.isFinite(row[4])
+  );
+}
+
+function loadIndex() {
+  indexLoaded = true;
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(indexFilePath(), 'utf8'));
+  } catch (error) {
+    indexSource = error && error.code === 'ENOENT' ? 'miss' : 'corrupt';
+    return;
+  }
+  if (!raw || raw.v !== INDEX_VERSION || !raw.files || typeof raw.files !== 'object') {
+    indexSource = 'corrupt';
+    return;
+  }
+  for (const [file, entry] of Object.entries(raw.files)) {
+    if (!entry || !Array.isArray(entry.rows)) continue;
+    fileIndex.set(file, {
+      mtimeMs: Number(entry.mtimeMs),
+      size: Number(entry.size),
+      project: cleanProject(entry.project),
+      rows: entry.rows.filter(isRow),
+    });
+  }
+  indexSource = 'hit';
+}
+
+function serializeIndex(now) {
+  const files = {};
+  for (const [file, entry] of fileIndex) {
+    files[file] = { mtimeMs: entry.mtimeMs, size: entry.size, project: entry.project, rows: entry.rows };
+  }
+  return JSON.stringify({ v: INDEX_VERSION, savedAt: now, files });
+}
+
+function writeIndex(now) {
+  try {
+    let body = serializeIndex(now);
+    // Keep the file bounded: drop empty and then the least recently written
+    // entries until it fits. Never let the index become the disk hog.
+    while (Buffer.byteLength(body) > INDEX_MAX_BYTES) {
+      const candidates = [...fileIndex]
+        .filter(([, entry]) => entry.rows.length > 0)
+        .sort((a, b) => a[1].mtimeMs - b[1].mtimeMs);
+      if (!candidates.length) break;
+      const drop = Math.max(1, Math.ceil(candidates.length / 4));
+      for (const [file] of candidates.slice(0, drop)) fileIndex.delete(file);
+      body = serializeIndex(now);
+    }
+    const target = indexFilePath();
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const temporary = `${target}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, body, 'utf8');
+    fs.renameSync(temporary, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function normalizeDays(value) {
   const days = Number(value);
   return WINDOW_DAYS.includes(days) ? days : DEFAULT_DAYS;
 }
 
-export function collectTurns() {
-  const root = path.join(os.homedir(), '.dsh', 'sessions');
+export function collectTurns(options = {}) {
+  const home = os.homedir();
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const started = Date.now();
+  resetIndexFor(home);
+  if (!indexLoaded) loadIndex();
+  const source = indexSource; // what this run actually read from disk
+
+  const root = path.join(home, '.dsh', 'sessions');
   const turns = [];
-  let workspaceDirs;
+  const seen = new Set();
+  let parsed = 0;
+  let reused = 0;
+  let failed = 0;
+  let pruned = 0;
+  let dropped = 0;
+
+  const harvest = (entry) => {
+    if (!entry.rows.length) return;
+    const kept = [];
+    for (const row of entry.rows) {
+      if (row[0] < now - INDEX_RETENTION_MS) {
+        pruned += 1;
+        continue;
+      }
+      kept.push(row);
+      const turn = { t: row[0], model: row[1], input: row[2], cache: row[3], output: row[4] };
+      if (entry.project) turn.project = entry.project;
+      turns.push(turn);
+    }
+    if (kept.length !== entry.rows.length) entry.rows = kept;
+  };
+
+  let workspaceDirs = [];
   try {
     workspaceDirs = fs.readdirSync(root, { withFileTypes: true });
   } catch {
-    return turns;
+    workspaceDirs = [];
   }
   for (const workspace of workspaceDirs) {
     if (!workspace.isDirectory()) continue;
@@ -345,29 +488,63 @@ export function collectTurns() {
     }
     for (const session of sessions) {
       if (!session.isDirectory()) continue;
-      const dir = path.join(workspacePath, session.name);
-      const file = path.join(dir, 'session.v4.jsonl.zstd');
+      const file = path.join(workspacePath, session.name, 'session.v4.jsonl.zstd');
       let stat;
       try {
         stat = fs.statSync(file);
       } catch {
         continue;
       }
-      let entry = fileCache.get(file);
-      if (!entry || entry.mtimeMs !== stat.mtimeMs || entry.size !== stat.size) {
-        let parsed = [];
-        try {
-          const text = decodeSessionFile(file);
-          parsed = parseSessionTurns(text, projectInfo(parseSessionMeta(text).cwd, workspace.name));
-        } catch {
-          parsed = [];
-        }
-        entry = { mtimeMs: stat.mtimeMs, size: stat.size, turns: parsed };
-        fileCache.set(file, entry);
+      seen.add(file);
+      const cached = fileIndex.get(file);
+      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+        reused += 1;
+        harvest(cached);
+        continue;
       }
-      for (const turn of entry.turns) turns.push(turn);
+      try {
+        const text = decodeSessionFile(file);
+        const project = projectInfo(parseSessionMeta(text).cwd, workspace.name);
+        const rows = parseSessionTurns(text, project).map((turn) => [
+          turn.t,
+          turn.model,
+          turn.input,
+          turn.cache,
+          turn.output,
+        ]);
+        const entry = { mtimeMs: stat.mtimeMs, size: stat.size, project, rows };
+        fileIndex.set(file, entry);
+        parsed += 1;
+        harvest(entry);
+      } catch {
+        // A half-written or unreadable file is retried on the next scan.
+        failed += 1;
+      }
     }
   }
+  for (const file of [...fileIndex.keys()]) {
+    if (seen.has(file)) continue;
+    fileIndex.delete(file);
+    dropped += 1;
+  }
+
+  const dirty = parsed > 0 || pruned > 0 || dropped > 0 || indexSource !== 'hit';
+  const wrote = dirty ? writeIndex(now) : false;
+  // The in-memory index is now authoritative for this process; keep reporting
+  // the load outcome that produced this scan's numbers.
+  if (wrote) indexSource = 'hit';
+  lastScan = {
+    files: seen.size,
+    parsed,
+    reused,
+    failed,
+    pruned,
+    dropped,
+    ms: Date.now() - started,
+    index: source,
+    indexFile: indexFilePath(),
+    wrote,
+  };
   return turns;
 }
 
@@ -385,6 +562,8 @@ export function emptyDay(day) {
     costCache: 0,
     costMiss: 0,
     costOut: 0,
+    // Cached tokens billed at the hit rate instead of the miss rate.
+    cacheSaved: 0,
     peakCost: 0,
     valleyCost: 0,
     // What the peak-time tokens would have cost at that model's valley rates.
@@ -413,6 +592,7 @@ export function addTurn(day, turn, pricing = PRICING) {
   day.costCache += costCache;
   day.costMiss += costMiss;
   day.costOut += costOut;
+  day.cacheSaved += (turn.cache / 1e6) * (price.miss[offset] - price.hit[offset]);
   if (peak) {
     day.peakCost += cost;
     day.peakAtValleyCost +=
@@ -473,6 +653,7 @@ export function shapeDay(day) {
     costCache: round(day.costCache),
     costMiss: round(day.costMiss),
     costOut: round(day.costOut),
+    cacheSaved: round(day.cacheSaved),
     peakCost: round(day.peakCost),
     valleyCost: round(day.valleyCost),
     // How much the peak-time tokens would save at valley rates (can be negative
@@ -628,10 +809,22 @@ export function aggregateTurns(turns, options = {}) {
       costCache: acc.costCache + entry.costCache,
       costMiss: acc.costMiss + entry.costMiss,
       costOut: acc.costOut + entry.costOut,
+      cacheSaved: acc.cacheSaved + entry.cacheSaved,
       savingIfValley: acc.savingIfValley + entry.savingIfValley,
       days: acc.days + 1,
     }),
-    { cost: 0, calls: 0, tokens: 0, peakCost: 0, costCache: 0, costMiss: 0, costOut: 0, savingIfValley: 0, days: 0 },
+    {
+      cost: 0,
+      calls: 0,
+      tokens: 0,
+      peakCost: 0,
+      costCache: 0,
+      costMiss: 0,
+      costOut: 0,
+      cacheSaved: 0,
+      savingIfValley: 0,
+      days: 0,
+    },
   );
 
   const models = pricing.map((price) => {
@@ -689,6 +882,7 @@ export function aggregateTurns(turns, options = {}) {
       costCache: round(week.costCache),
       costMiss: round(week.costMiss),
       costOut: round(week.costOut),
+      cacheSaved: round(week.cacheSaved),
       savingIfValley: round(week.savingIfValley),
       peakShare: week.cost > 0 ? week.peakCost / week.cost : 0,
       avgPerDay: week.days > 0 ? round(week.cost / week.days) : 0,
@@ -713,7 +907,7 @@ export function buildSnapshot(options = {}) {
   const cached = snapshotCache.get(cacheKey);
   if (cached && !options.fresh && now >= cached.builtAt && now - cached.builtAt < SNAPSHOT_TTL_MS) return cached.payload;
 
-  const turns = collectTurns();
+  const turns = collectTurns({ now });
   const global = aggregateTurns(turns, { now, days, pricing });
   // Reuse the already-built directory rather than aggregating all projects twice.
   const selected = project === null ? null : global.projects.find((entry) => entry.key === project);
@@ -729,6 +923,17 @@ export function buildSnapshot(options = {}) {
         shareBase: global.attributedCost,
       });
   const ledger = readLedger();
+  if (ledger.ok) {
+    // The external ledger is written by another tool, so it can lag behind the
+    // session log. Say so instead of showing a confident ¥0 next to real spend.
+    const ledgerDay = dayKey(now);
+    const ledgerAge = now - ledger.updatedAt;
+    const dateMismatch = typeof ledger.date === 'string' && ledger.date !== ledgerDay;
+    const zeroToday = !dateMismatch && Number(ledger.todayUsage || 0) === 0 && agg.today.cost > 0;
+    const staleFile = !dateMismatch && !zeroToday && Number.isFinite(ledgerAge) && ledgerAge > DAY_MS;
+    ledger.stale = Boolean(dateMismatch || zeroToday || staleFile);
+    ledger.staleReason = dateMismatch ? 'date-mismatch' : zeroToday ? 'zero-today' : staleFile ? 'stale-file' : null;
+  }
   // Ledger values are account-level, not attributable to an individual project.
   if (ledger.ok && project === null) {
     for (const entry of agg.window) {
@@ -774,6 +979,7 @@ export function buildSnapshot(options = {}) {
     projectOptions: global.projects,
     globalTodayCost: global.today.cost,
     week: agg.week,
+    scan: lastScan,
     wallet: walletSummary(ledger.ok ? ledger.balance : null, global.week.avgPerDay),
     models: agg.models,
     pricing: pricing.map((price) => ({
@@ -788,6 +994,9 @@ export function buildSnapshot(options = {}) {
     warnings: [
       ...(resolved.invalid ? [{ code: 'pricing-invalid' }] : []),
       ...agg.warnings,
+      // An empty dashboard should explain itself rather than look like ¥0 spend.
+      ...(lastScan && lastScan.files === 0 && lastScan.failed === 0 ? [{ code: 'no-sessions' }] : []),
+      ...(lastScan && lastScan.index === 'corrupt' ? [{ code: 'index-corrupt' }] : []),
     ],
   };
 
@@ -836,6 +1045,7 @@ export function buildCsv(payload, scope = 'days') {
       'cost_cache',
       'cost_miss',
       'cost_out',
+      'cache_saved',
       'peak_cost',
       'valley_cost',
       'saving_if_valley',
@@ -853,6 +1063,7 @@ export function buildCsv(payload, scope = 'days') {
       day.costCache,
       day.costMiss,
       day.costOut,
+      day.cacheSaved,
       day.peakCost,
       day.valleyCost,
       day.savingIfValley,
@@ -977,4 +1188,81 @@ export function apply(ctx) {
     dispose();
     disposeExport();
   }, `${NS}: dashboard route`);
+}
+
+/* ------------------------------------------------------------------ */
+/* Doctor: node index.js --doctor [--json]                             */
+/* ------------------------------------------------------------------ */
+
+function doctorReport(now) {
+  const turns = collectTurns({ now });
+  const scan = getScanStats() || {};
+  const ledger = readLedger();
+  const indexFile = indexFilePath();
+  let indexBytes = null;
+  try {
+    indexBytes = fs.statSync(indexFile).size;
+  } catch {
+    indexBytes = null;
+  }
+  const models = new Map();
+  for (const turn of turns) {
+    const key = turn.model || 'unknown';
+    models.set(key, (models.get(key) || 0) + 1);
+  }
+  return {
+    version: VERSION,
+    day: dayKey(now),
+    turns: turns.length,
+    sessions: {
+      root: path.join(os.homedir(), '.dsh', 'sessions'),
+      files: scan.files || 0,
+      parsed: scan.parsed || 0,
+      reused: scan.reused || 0,
+      failed: scan.failed || 0,
+      pruned: scan.pruned || 0,
+      dropped: scan.dropped || 0,
+      ms: scan.ms || 0,
+    },
+    index: { file: indexFile, bytes: indexBytes, source: scan.index || 'miss', wrote: Boolean(scan.wrote) },
+    models: [...models]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([model, calls]) => ({ model, calls })),
+    ledger: {
+      file: ledger.file,
+      ok: ledger.ok,
+      date: ledger.date ?? null,
+      todayUsage: ledger.todayUsage ?? null,
+      balance: ledger.balance ?? null,
+      updatedAt: ledger.updatedAt ?? null,
+    },
+    calendar: { years: CALENDAR_YEARS, holidays: OFF_DAYS.size, workdays: WORKDAYS.size },
+  };
+}
+
+function runDoctor(args) {
+  const report = doctorReport(Date.now());
+  if (args.includes('--json')) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    return;
+  }
+  const ms = (value) => `${value} ms`;
+  const lines = [
+    `${NS} ${report.version} · ${report.day} · ${report.turns} turns`,
+    `sessions  ${report.sessions.root}`,
+    `          ${report.sessions.files} files · parsed ${report.sessions.parsed} · reused ${report.sessions.reused} · failed ${report.sessions.failed} · pruned ${report.sessions.pruned} · ${ms(report.sessions.ms)}`,
+    `index     ${report.index.file} (${report.index.bytes === null ? 'missing' : `${report.index.bytes} B`}) · ${report.index.source}${report.index.wrote ? ' → written' : ''}`,
+    `ledger    ${report.ledger.ok ? `${report.ledger.date || 'no date'} · today ${report.ledger.todayUsage ?? '?'} · balance ${report.ledger.balance ?? '?'}` : 'missing'} ${report.ledger.file}`,
+    `calendar  ${report.calendar.years} years · ${report.calendar.holidays} holidays · ${report.calendar.workdays} make-up workdays`,
+    `models    ${report.models.map((entry) => `${entry.model} ${entry.calls}`).join(' · ') || 'none'}`,
+  ];
+  if (report.sessions.files === 0) lines.push('note      no session files under this home directory');
+  if (report.sessions.failed > 0) lines.push(`note      ${report.sessions.failed} file(s) could not be read and will be retried`);
+  process.stdout.write(`${lines.join('\n')}\n`);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  if (args.includes('--doctor')) runDoctor(args);
+  else process.stdout.write(`usage: node index.js --doctor [--json]\n`);
 }

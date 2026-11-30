@@ -11,8 +11,11 @@ import {
   buildSnapshot,
   buildCsv,
   csvEscape,
+  collectTurns,
   decodeSessionFile,
   emptyDay,
+  getScanStats,
+  indexFilePath,
   encodePricing,
   holidayAt,
   isPeakAt,
@@ -425,6 +428,7 @@ test('buildCsv escapes cells and guards spreadsheet formulas', () => {
         costCache: 0.1,
         costMiss: 0.2,
         costOut: 0.2,
+        cacheSaved: 0.08,
         peakCost: 0.3,
         valleyCost: 0.2,
         savingIfValley: 0.15,
@@ -438,12 +442,12 @@ test('buildCsv escapes cells and guards spreadsheet formulas', () => {
 
   const daily = buildCsv(payload, 'days');
   assert.match(daily, /^day,calls,tokens,cost,cost_cache/);
-  assert.match(daily, /2026-11-10,2,10,0.5,0.1,0.2,0.2,0.3,0.2,0.15,0.6,0.5,国庆节\n$/);
+  assert.match(daily, /2026-11-10,2,10,0.5,0.1,0.2,0.2,0.08,0.3,0.2,0.15,0.6,0.5,国庆节\n$/);
 
   const projects = buildCsv(payload, 'projects');
   assert.match(projects, /^project,path,calls,tokens,cost,peak_cost,share\n/);
   assert.match(projects, /"a,b",\/x,1,2,0.1,0.1,1\n$/);
-  assert.equal(buildCsv({ days: [] }, 'bogus'), 'day,calls,tokens,cost,cost_cache,cost_miss,cost_out,peak_cost,valley_cost,saving_if_valley,peak_share,hit_rate,holiday\n');
+  assert.equal(buildCsv({ days: [] }, 'bogus'), 'day,calls,tokens,cost,cost_cache,cost_miss,cost_out,cache_saved,peak_cost,valley_cost,saving_if_valley,peak_share,hit_rate,holiday\n');
 });
 
 
@@ -751,4 +755,153 @@ test('HTTP pricing parameter drives custom figures and CSV values', async (t) =>
   const invalid = await app.request('data', '/?days=7&fresh=1&pricing=nope');
   assert.equal(JSON.parse(invalid.body).warnings[0].code, 'pricing-invalid');
   app.cleanup();
+});
+
+/* ------------------------------------------------------------------ */
+/* Scan index, doctor surface, ledger honesty, cache savings            */
+/* ------------------------------------------------------------------ */
+
+function sessionTree(t, files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-index-'));
+  t.mock.method(os, 'homedir', () => dir);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const [index, spec] of files.entries()) {
+    const session = path.join(dir, '.dsh/sessions', spec.workspace || `workspace-${index}`, 'session');
+    fs.mkdirSync(session, { recursive: true });
+    const lines = [JSON.stringify({ type: 'session', cwd: spec.cwd || `/repo/${index}` })];
+    for (const turn of spec.turns) {
+      lines.push(
+        JSON.stringify({
+          type: 'assistant/message',
+          time: turn.t,
+          data: {
+            usage: { inputTokens: turn.input || 0, cacheReadTokens: turn.cache || 0, outputTokens: turn.output || 0 },
+            message: { source: { model: turn.model || 'deepseek-flash' } },
+          },
+        }),
+      );
+    }
+    fs.writeFileSync(path.join(session, 'session.v4.jsonl.zstd'), zlib.zstdCompressSync(Buffer.from(lines.join('\n'))));
+  }
+  return dir;
+}
+
+test('scan index reuses unchanged files and reparses only what changed', (t) => {
+  const now = bj(2026, 11, 10, 10);
+  sessionTree(t, [
+    { turns: [{ t: now - 3_600_000, input: 1 }] },
+    { turns: [{ t: now - 7_200_000, input: 2 }] },
+  ]);
+
+  const first = collectTurns({ now });
+  assert.equal(first.length, 2);
+  let scan = getScanStats();
+  assert.equal(scan.files, 2);
+  assert.equal(scan.parsed, 2);
+  assert.equal(scan.reused, 0);
+  assert.equal(scan.index, 'miss');
+  assert.equal(scan.wrote, true);
+  assert.ok(fs.existsSync(indexFilePath()));
+
+  assert.equal(collectTurns({ now }).length, 2);
+  scan = getScanStats();
+  assert.equal(scan.parsed, 0);
+  assert.equal(scan.reused, 2);
+  assert.equal(scan.index, 'hit');
+  assert.equal(scan.wrote, false);
+
+  // Touch one file: exactly one re-parse, the other still comes from the index.
+  const touched = path.join(os.homedir(), '.dsh/sessions/workspace-0/session/session.v4.jsonl.zstd');
+  const stamp = new Date(fs.statSync(touched).mtimeMs + 5_000);
+  fs.utimesSync(touched, stamp, stamp);
+  assert.equal(collectTurns({ now }).length, 2);
+  scan = getScanStats();
+  assert.equal(scan.parsed, 1);
+  assert.equal(scan.reused, 1);
+});
+
+test('a missing or corrupt index falls back to a full scan', (t) => {
+  const now = bj(2026, 11, 10, 10);
+  const dir = sessionTree(t, [{ turns: [{ t: now - 60_000, input: 1 }] }]);
+  const indexFile = path.join(dir, '.dsh/cache/dsh-usage-peak/index.json');
+  fs.mkdirSync(path.dirname(indexFile), { recursive: true });
+  fs.writeFileSync(indexFile, '{ this is not json');
+
+  const turns = collectTurns({ now });
+  assert.equal(turns.length, 1, 'a broken index must not hide real spend');
+  const scan = getScanStats();
+  assert.equal(scan.index, 'corrupt');
+  assert.equal(scan.parsed, 1);
+  assert.equal(scan.reused, 0);
+});
+
+test('rows older than the retention window are pruned relative to the requested now', (t) => {
+  const now = bj(2026, 11, 10, 10);
+  const stale = now - 40 * 86_400_000;
+  sessionTree(t, [{ turns: [{ t: stale, input: 1 }, { t: now - 60_000, input: 2 }] }]);
+
+  const turns = collectTurns({ now });
+  assert.equal(turns.length, 1);
+  assert.equal(getScanStats().pruned, 1);
+  // The index itself no longer carries the dropped row.
+  const raw = JSON.parse(fs.readFileSync(indexFilePath(), 'utf8'));
+  const rows = Object.values(raw.files).flatMap((entry) => entry.rows);
+  assert.equal(rows.length, 1);
+});
+
+test('cache savings count the hit-versus-miss difference under any tariff', () => {
+  const now = bj(2026, 11, 10, 10);
+  const offset = isPeakAt(now) ? 1 : 0;
+  const flash = priceFor('deepseek-flash');
+  const turn = { t: now, model: 'deepseek-flash', input: 0, cache: 1e6, output: 0 };
+
+  const standard = aggregateTurns([turn], { now, days: 7 });
+  assert.equal(standard.today.cacheSaved, Math.round((flash.miss[offset] - flash.hit[offset]) * 10000) / 10000);
+  assert.equal(standard.week.cacheSaved, standard.today.cacheSaved);
+
+  const custom = aggregateTurns([turn], { now, days: 7, pricing: customPricing });
+  const customFlash = priceFor('deepseek-flash', customPricing);
+  assert.equal(custom.today.cacheSaved, customFlash.miss[offset] - customFlash.hit[offset]);
+  // A cache hit always costs less than a miss, so the saving stays positive.
+  assert.ok(custom.today.cacheSaved > 0);
+});
+
+test('an empty session tree explains itself instead of pretending zero spend', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-empty-'));
+  t.mock.method(os, 'homedir', () => dir);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const now = bj(2026, 11, 10, 10);
+  const data = buildSnapshot({ now, days: 7, fresh: true });
+  assert.equal(data.scan.files, 0);
+  assert.ok(data.warnings.some((warning) => warning.code === 'no-sessions'));
+  assert.equal(data.today.cost, 0);
+  assert.equal(data.ledger.ok, false);
+});
+
+test('ledger staleness is surfaced instead of a silent zero', (t) => {
+  const now = bj(2026, 11, 10, 10);
+  const dir = sessionTree(t, [{ turns: [{ t: now - 60_000, input: 1e6 }] }]);
+  const ledgerFile = path.join(dir, '.dsh/.dshw-usage.json');
+  const writeLedger = (value) => {
+    fs.writeFileSync(ledgerFile, JSON.stringify(value));
+    fs.utimesSync(ledgerFile, new Date(now), new Date(now));
+  };
+
+  writeLedger({ date: '2026-11-10', todayUsage: 0, lastBalance: 5, history: { '2026-11-10': 0 } });
+  let data = buildSnapshot({ now, days: 7, fresh: true });
+  assert.ok(data.today.cost > 0);
+  assert.equal(data.ledger.stale, true);
+  assert.equal(data.ledger.staleReason, 'zero-today');
+  assert.equal(data.ledger.balance, 5);
+
+  writeLedger({ date: '2026-11-09', todayUsage: 1, lastBalance: 5, history: {} });
+  data = buildSnapshot({ now, days: 7, fresh: true });
+  assert.equal(data.ledger.stale, true);
+  assert.equal(data.ledger.staleReason, 'date-mismatch');
+
+  writeLedger({ date: '2026-11-10', todayUsage: 2, lastBalance: 5, history: {} });
+  data = buildSnapshot({ now, days: 7, fresh: true });
+  assert.equal(data.ledger.stale, false);
+  assert.equal(data.ledger.staleReason, null);
 });
