@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.2
+
+- 修复价目输入的屏幕阅读器标签读成原始字典 key：`aria-label` 直接拼了 `pricing.cache` 这类内部键，读屏会念「DeepSeek Flash pricing.cache 谷」。现在与可见标签走同一次 `t()` 查表，读出来是「DeepSeek Flash 缓存命中 谷」。源码断言同步收紧：价目输入必须用 `fieldText(field)`，出现 `fields.find(...)` 拼标签直接测试失败。
+- 修复 390 宽下「用量仪表盘」标题被挤成两行（h2 高 44px）：标题容器从 `flex: 1` 改为 `flex: 1 1 240px` 并加 `minWidth: 0`，标题 `white-space: nowrap`，窄屏时控件换行而不是把标题压成竖排。
+- 新增 `test/ui-check/` 四条真浏览器验收集（主路径 / 旧入口 / 390×844 窄屏 / `/data` 401 失败态）与跑法说明，报告留在 `ui-check-report/`（已 gitignore）。本轮四 flow 全 PASS。
+- 测试 58 → 59（`test/client.test.js` 增加价目标签可读性断言）。
+
 ## 1.7.1
 
 - 新增「本月累计 / 月末预计 / 较上周」一行：KPI 之下、图表之上，一次回答「这个月花到哪了」。月末预计按**完整自然日**的日均直线外推，`doneDays = 今天几号 - 1`，今天永远不计入（否则早上偏低、夜里偏高）。
