@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7.3
+
+- UI 验收从「手工起服务 + 手工改源码造失败态」变成一条命令：`npm run uicheck`（`test/ui-check/run.mjs`）自己起一个 `--port 0` 的临时 DSH Web、从启动日志取端口与 root token、用 token 换会话 cookie 自检 `/data`，再逐条跑完四条 flow，最后关掉这个实例并打印汇总。之前必须先在 59312 上常驻一个实例并手工登录，端口一换就得回去改四份 json。
+- `ui-check` 侧新增两个能力（`~/code/project-checks/ui-check`）：`--base-url` / `--bootstrap` 覆盖 baseUrl 与登录首跳，`blockUrls` 用 CDP `Network.setBlockedURLs` 在浏览器层拦截请求。失败态由此不再需要往 `index.js` 里注入 401 再还原：`failure.json` 直接拦掉 `/plugin/dsh-usage-peak/data*`，客户端 `fetch` reject，发布代码里不留 test hook。
+- 修掉两条每次换端口都会踩到的环境遮挡：DSH Web 的通知权限弹窗会让 ego 停机要求人工接管，四条 flow 现在都在 CDP 层预先 `denied`；`dsh-startup-screen` 的启动动画会盖住面板，flow 用 `initScripts` 在页面脚本运行前写入「已看过」标记。
+- 新增 `test/ui-check-flow.test.js`：CI 跑不了真浏览器，但 flow 配置写坏可以在这里失败——四条 flow 是否齐备、权限是否预先拒绝、启动动画是否屏蔽、失败态的 `blockUrls` 是否被 `ignoreUrls` 盖住、`run.mjs` 语法与流程名单。
+- 新增 `.github/workflows/ui-check.yml`（手动触发，`[self-hosted, macOS, dsh-ui-check]` 标签跑真浏览器并上传报告）；`ci.yml` 不变。
+- `test/ui-check/README.md` 重写为单命令跑法，删掉「注入 401 再还原」的整节流程。
+- 测试 59 → 64。
+
 ## 1.7.2
 
 - 修复价目输入的屏幕阅读器标签读成原始字典 key：`aria-label` 直接拼了 `pricing.cache` 这类内部键，读屏会念「DeepSeek Flash pricing.cache 谷」。现在与可见标签走同一次 `t()` 查表，读出来是「DeepSeek Flash 缓存命中 谷」。源码断言同步收紧：价目输入必须用 `fieldText(field)`，出现 `fields.find(...)` 拼标签直接测试失败。
