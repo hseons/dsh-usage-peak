@@ -575,14 +575,47 @@ export function emptyDay(day) {
   };
 }
 
-export function addTurn(day, turn, pricing = PRICING) {
+/**
+ * Price one turn.
+ *
+ * Peak is decided by the request start time, and `valleyCost` prices the same
+ * tokens at that model's valley rate — the difference is what moving the work
+ * would save. `saved` is the cache discount: hit price instead of miss price.
+ */
+export function pricedTurn(turn, pricing = PRICING) {
   const price = priceFor(turn.model, pricing);
   const peak = isPeakAt(turn.t);
   const offset = peak ? 1 : 0;
   const costCache = (turn.cache / 1e6) * price.hit[offset];
   const costMiss = (turn.input / 1e6) * price.miss[offset];
   const costOut = (turn.output / 1e6) * price.out[offset];
-  const cost = costCache + costMiss + costOut;
+  const valleyCost =
+    (turn.cache / 1e6) * price.hit[0] + (turn.input / 1e6) * price.miss[0] + (turn.output / 1e6) * price.out[0];
+  return {
+    price,
+    peak,
+    costCache,
+    costMiss,
+    costOut,
+    cost: costCache + costMiss + costOut,
+    valleyCost,
+    saved: (turn.cache / 1e6) * (price.miss[offset] - price.hit[offset]),
+    tokens: turn.input + turn.cache + turn.output,
+    unknown: price.fallback === true,
+  };
+}
+
+export function addTurn(day, turn, pricing = PRICING) {
+  return applyPriced(day, turn, pricedTurn(turn, pricing));
+}
+
+/** Fold an already priced turn into a day bucket. */
+export function applyPriced(day, turn, priced) {
+  const peak = priced.peak;
+  const costCache = priced.costCache;
+  const costMiss = priced.costMiss;
+  const costOut = priced.costOut;
+  const cost = priced.cost;
 
   day.calls += 1;
   day.inputTokens += turn.input;
@@ -592,11 +625,10 @@ export function addTurn(day, turn, pricing = PRICING) {
   day.costCache += costCache;
   day.costMiss += costMiss;
   day.costOut += costOut;
-  day.cacheSaved += (turn.cache / 1e6) * (price.miss[offset] - price.hit[offset]);
+  day.cacheSaved += priced.saved;
   if (peak) {
     day.peakCost += cost;
-    day.peakAtValleyCost +=
-      (turn.cache / 1e6) * price.hit[0] + (turn.input / 1e6) * price.miss[0] + (turn.output / 1e6) * price.out[0];
+    day.peakAtValleyCost += priced.valleyCost;
   } else {
     day.valleyCost += cost;
   }
@@ -611,13 +643,13 @@ export function addTurn(day, turn, pricing = PRICING) {
   bucket.cacheTokens += turn.cache;
   bucket.outputTokens += turn.output;
 
-  const modelKey = price.id;
+  const modelKey = priced.price.id;
   const slot = day.models[modelKey] || (day.models[modelKey] = { calls: 0, cost: 0, tokens: 0 });
   slot.calls += 1;
-  slot.cost += cost;
+  slot.cost += priced.cost;
   slot.tokens += turn.input + turn.cache + turn.output;
 
-  return { cost, peak, tokens: turn.input + turn.cache + turn.output, unknown: price.fallback === true };
+  return { cost: priced.cost, peak, tokens: turn.input + turn.cache + turn.output, unknown: priced.unknown };
 }
 
 export function readLedger() {
@@ -755,18 +787,49 @@ export function aggregateTurns(turns, options = {}) {
   const unknownModels = new Set();
   const firstKey = dayKey(now - (days - 1) * DAY_MS);
   const todayKey = dayKey(now);
+  // Month-to-date is deliberately wider than the window: on the 30th a 7-day
+  // window starts well after the 1st, so reading the month off `window` would
+  // silently under-count. Forecasts only ever divide by fully elapsed days.
+  const monthKey = todayKey.slice(0, 7);
+  const monthStartKey = `${monthKey}-01`;
+  const [monthYear, monthNumber] = monthKey.split('-').map(Number);
+  const monthDays = new Date(Date.UTC(monthYear, monthNumber, 0)).getUTCDate();
+  const yesterdayKey = dayKey(now - DAY_MS);
+  const monthDoneTo = yesterdayKey.slice(0, 7) === monthKey ? yesterdayKey : null;
+  const doneDays = monthDoneTo === null ? 0 : Number(monthDoneTo.slice(8, 10));
+  const prevFromKey = dayKey(now - 13 * DAY_MS);
+  const prevToKey = dayKey(now - 7 * DAY_MS);
   let attributedCost = 0;
+  let monthCost = 0;
+  let monthCalls = 0;
+  let monthDoneCost = 0;
+  let monthDoneCalls = 0;
+  let prevCost = 0;
+  let prevCalls = 0;
 
   for (const turn of turns || []) {
     if (!turn || !Number.isFinite(turn.t)) continue;
     const key = dayKey(turn.t);
+    const priced = pricedTurn(turn, pricing);
+    if (key >= monthStartKey && key <= todayKey) {
+      monthCost += priced.cost;
+      monthCalls += 1;
+      if (monthDoneTo !== null && key <= monthDoneTo) {
+        monthDoneCost += priced.cost;
+        monthDoneCalls += 1;
+      }
+    }
+    if (key >= prevFromKey && key <= prevToKey) {
+      prevCost += priced.cost;
+      prevCalls += 1;
+    }
     if (key < firstKey || key > todayKey) continue;
     let day = byDay.get(key);
     if (!day) {
       day = emptyDay(key);
       byDay.set(key, day);
     }
-    const priced = addTurn(day, turn, pricing);
+    applyPriced(day, turn, priced);
     if (priced.unknown) unknownModels.add(turn.model || 'unknown');
     if (turn.project && turn.project.key) {
       let project = byProject.get(turn.project.key);
@@ -888,6 +951,28 @@ export function aggregateTurns(turns, options = {}) {
       avgPerDay: week.days > 0 ? round(week.cost / week.days) : 0,
       avgTokensPerCall: week.calls > 0 ? Math.round(week.tokens / week.calls) : 0,
     },
+    month: {
+      key: monthKey,
+      days: monthDays,
+      doneDays,
+      calls: monthCalls,
+      cost: round(monthCost),
+      doneCost: round(monthDoneCost),
+      // Nothing observed is not the same as nothing spent: with no complete day
+      // of traffic there is no rate, so both fields stay null instead of ¥0.
+      avgPerDay: doneDays > 0 && monthDoneCalls > 0 ? round(monthDoneCost / doneDays) : null,
+      // Straight-line projection from fully elapsed days only: including today
+      // would drag the estimate down every morning and up every night.
+      forecast:
+        doneDays > 0 && monthDoneCalls > 0 ? round((monthDoneCost / doneDays) * monthDays) : null,
+    },
+    weekCompare: {
+      cost: round(week.cost),
+      previousCost: round(prevCost),
+      deltaPercent: prevCost > 0 ? round((week.cost - prevCost) / prevCost) : null,
+      calls: week.calls,
+      previousCalls: prevCalls,
+    },
     models,
     warnings: [
       ...(unknownModels.size > 0 ? [{ code: 'unknown-model', models: [...unknownModels] }] : []),
@@ -979,6 +1064,8 @@ export function buildSnapshot(options = {}) {
     projectOptions: global.projects,
     globalTodayCost: global.today.cost,
     week: agg.week,
+    month: agg.month,
+    weekCompare: agg.weekCompare,
     scan: lastScan,
     wallet: walletSummary(ledger.ok ? ledger.balance : null, global.week.avgPerDay),
     models: agg.models,

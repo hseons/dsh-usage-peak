@@ -88,6 +88,13 @@ window.__ModuleLoader__.load({
         'kpi.savingHint': '峰时按谷价计',
         'kpi.cacheSaved': '缓存省下',
         'kpi.cacheSavedHint': '命中价与未命中价的差额',
+        'insight.month': '本月累计',
+        'insight.monthHint': '已过 {done} / {days} 天 · 日均 {avg}',
+        'insight.forecast': '月末预计',
+        'insight.forecastHint': '按已完成 {done} 天的日均推算，不含今天',
+        'insight.week': '较上周',
+        'insight.weekHint': '上周 {prev} · 本周 {now}',
+        'insight.weekFlat': '上周无消费',
         'kpi.windowSaving': '近 7 天可省',
         'kpi.runway': '余额可撑',
         'kpi.runwayHint': '余额 ÷ 近 7 天日均',
@@ -233,6 +240,13 @@ window.__ModuleLoader__.load({
         'kpi.savingHint': 'peak tokens at valley price',
         'kpi.cacheSaved': 'Cache saved',
         'kpi.cacheSavedHint': 'hit price vs miss price',
+        'insight.month': 'This month',
+        'insight.monthHint': '{done} / {days} days in · {avg} per day',
+        'insight.forecast': 'Month-end',
+        'insight.forecastHint': 'projected from {done} complete days, excluding today',
+        'insight.week': 'vs last week',
+        'insight.weekHint': 'last week {prev} · this week {now}',
+        'insight.weekFlat': 'no spend last week',
         'kpi.windowSaving': '7d saving',
         'kpi.runway': 'Runway',
         'kpi.runwayHint': 'balance ÷ 7-day average',
@@ -1689,6 +1703,62 @@ window.__ModuleLoader__.load({
             }),
           ),
         );
+
+        // Month-to-date and last-week comparison are the two questions users ask
+        // right before deciding whether to slow down; keep them one line, above
+        // the charts, instead of teaching a ninth KPI tile.
+        const month = data.month && Number.isFinite(data.month.cost) ? data.month : null;
+        const compare = data.weekCompare && Number.isFinite(data.weekCompare.cost) ? data.weekCompare : null;
+        if (month || compare) {
+          const monthHint = month
+            ? t('insight.monthHint')
+                .replace('{done}', String(month.doneDays))
+                .replace('{days}', String(month.days))
+                .replace('{avg}', yuan(month.avgPerDay))
+            : '';
+          const forecastHint = month
+            ? t('insight.forecastHint').replace('{done}', String(month.doneDays))
+            : '';
+          const delta = compare ? compare.deltaPercent : null;
+          const hasDelta = typeof delta === 'number' && Number.isFinite(delta);
+          const deltaTone = !hasDelta ? C.text2 : delta > 0 ? C.peak : delta < 0 ? C.valley : C.text2;
+          const deltaText = hasDelta
+            ? `${delta > 0 ? '+' : delta < 0 ? '-' : '±'}${(Math.abs(delta) * 100).toFixed(1)}%`
+            : '—';
+          const weekHint = compare
+            ? t('insight.weekHint')
+                .replace('{prev}', yuan(compare.previousCost))
+                .replace('{now}', yuan(compare.cost))
+            : '';
+          body.push(
+            h(
+              'div',
+              { key: 'insight', style: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' } },
+              month &&
+                h(
+                  Pill,
+                  { title: monthHint },
+                  h('span', { style: { color: C.text3 } }, t('insight.month')),
+                  h('strong', { style: { fontWeight: 600, color: C.text } }, yuan(month.cost)),
+                ),
+              month &&
+                month.forecast !== null &&
+                h(
+                  Pill,
+                  { title: forecastHint },
+                  h('span', { style: { color: C.text3 } }, t('insight.forecast')),
+                  h('strong', { style: { fontWeight: 600, color: C.text } }, yuan(month.forecast)),
+                ),
+              compare &&
+                h(
+                  Pill,
+                  { title: weekHint },
+                  h('span', { style: { color: C.text3 } }, t('insight.week')),
+                  h('strong', { style: { fontWeight: 600, color: deltaTone } }, deltaText),
+                ),
+            ),
+          );
+        }
 
         body.push(
           h(

@@ -536,6 +536,13 @@ test('snapshot caches isolate project and window while wallet and global spend s
     alpha.projects[0].share,
     global.projects.find((project) => project.key === filterAlpha.key).share,
   );
+  // Month-to-date and week-over-week reach into the payload too, scoped to the
+  // same project filter the caller asked for.
+  assert.equal(global.month.key, '2036-11');
+  assert.equal(global.month.days, 30);
+  assert.ok(global.month.cost >= global.today.cost);
+  assert.equal(typeof global.weekCompare.previousCost, 'number');
+  assert.equal(alpha.month.cost <= global.month.cost, true);
   assert.strictEqual(buildSnapshot({ now: now + 1, days: 7, project: filterAlpha.key }), alpha);
   assert.strictEqual(buildSnapshot({ now: now + 1, days: 7, project: filterBeta.key }), beta);
   assert.strictEqual(buildSnapshot({ now: now + 1, days: 7 }), global);
@@ -904,4 +911,88 @@ test('ledger staleness is surfaced instead of a silent zero', (t) => {
   data = buildSnapshot({ now, days: 7, fresh: true });
   assert.equal(data.ledger.stale, false);
   assert.equal(data.ledger.staleReason, null);
+});
+
+test('month-to-date reaches past a short window and forecasts from complete days', () => {
+  const now = bj(2026, 11, 10, 12, 0);
+  const turns = [
+    // Nov 2 is inside the month but outside a 7-day window, so it may only be
+    // counted from the full turn set — reading the month off `window` under-counts.
+    { t: bj(2026, 11, 2, 8, 0), model: 'deepseek-flash', input: 1e6, cache: 0, output: 0 },
+    { t: bj(2026, 11, 10, 8, 0), model: 'deepseek-flash', input: 1e6, cache: 0, output: 0 },
+  ];
+
+  const agg = aggregateTurns(turns, { now, days: 7 });
+
+  assert.equal(agg.window[0].day, '2026-11-04');
+  assert.equal(agg.week.cost, 1); // the 7-day window still starts on Nov 4
+
+  assert.equal(agg.month.key, '2026-11');
+  assert.equal(agg.month.days, 30);
+  assert.equal(agg.month.doneDays, 9); // Nov 1..9 are complete, today is not
+  assert.equal(agg.month.calls, 2);
+  assert.equal(agg.month.cost, 2);
+  assert.equal(agg.month.doneCost, 1);
+  assert.equal(agg.month.avgPerDay, 0.1111);
+  assert.equal(agg.month.forecast, 3.3333); // 1/9 per day * 30 days
+
+  // A month with no traffic still reports its own length, but no rate: zero
+  // observed spend is not evidence of a ¥0 month.
+  const empty = aggregateTurns([], { now, days: 7 });
+  assert.equal(empty.month.days, 30);
+  assert.equal(empty.month.doneDays, 9);
+  assert.equal(empty.month.cost, 0);
+  assert.equal(empty.month.avgPerDay, null);
+  assert.equal(empty.month.forecast, null);
+});
+
+test('the first day of a month forecasts nothing until a day has completed', () => {
+  const now = bj(2026, 12, 1, 10, 0); // Dec 1 2026 is a Tuesday, 10:00 is peak
+  const agg = aggregateTurns([{ t: now, model: 'deepseek-flash', input: 1e6, cache: 0, output: 0 }], {
+    now,
+    days: 7,
+  });
+
+  assert.equal(agg.month.key, '2026-12');
+  assert.equal(agg.month.days, 31);
+  assert.equal(agg.month.doneDays, 0);
+  assert.equal(agg.month.cost, 2); // peak miss rate
+  assert.equal(agg.month.doneCost, 0);
+  assert.equal(agg.month.avgPerDay, null);
+  assert.equal(agg.month.forecast, null);
+});
+
+test('week-over-week compares the seven days before the current week', () => {
+  const now = bj(2026, 11, 30, 12, 0);
+  const turns = [
+    { t: bj(2026, 11, 20, 8, 0), model: 'deepseek-flash', input: 1e6, cache: 0, output: 0 }, // last week
+    { t: bj(2026, 11, 26, 8, 0), model: 'deepseek-flash', input: 3e6, cache: 0, output: 0 }, // this week
+  ];
+
+  const agg = aggregateTurns(turns, { now, days: 7 });
+  assert.equal(agg.week.cost, 3);
+  assert.equal(agg.weekCompare.cost, 3);
+  assert.equal(agg.weekCompare.previousCost, 1);
+  assert.equal(agg.weekCompare.calls, 1);
+  assert.equal(agg.weekCompare.previousCalls, 1);
+  assert.equal(agg.weekCompare.deltaPercent, 2); // +200% week over week
+
+  // Without last-week traffic there is no baseline, so no invented percentage.
+  const noBaseline = aggregateTurns(turns.slice(1), { now, days: 7 });
+  assert.equal(noBaseline.weekCompare.previousCost, 0);
+  assert.equal(noBaseline.weekCompare.deltaPercent, null);
+
+  // The comparison follows the project filter — a project's own week, not the global one.
+  const project = { key: '/repo/a', name: 'a', path: '/repo/a' };
+  const scoped = aggregateTurns(
+    [
+      { t: bj(2026, 11, 20, 8, 0), model: 'deepseek-flash', input: 1e6, cache: 0, output: 0, project },
+      { t: bj(2026, 11, 26, 8, 0), model: 'deepseek-flash', input: 3e6, cache: 0, output: 0 },
+    ],
+    { now, days: 7, project: project.key },
+  );
+  assert.equal(scoped.month.cost, 1);
+  assert.equal(scoped.weekCompare.previousCost, 1);
+  assert.equal(scoped.weekCompare.cost, 0);
+  assert.equal(scoped.weekCompare.deltaPercent, -1);
 });
