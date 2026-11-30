@@ -2,8 +2,12 @@
   "name": "dsh-usage-peak 1.7.x · /data 失败态",
   "baseUrl": "http://127.0.0.1:59312",
   "timeout": 30000,
-  "ignoreUrls": ["__beauticode", "/plugins/events"],
-  "failOn": { "httpError": false },
+  "ignoreUrls": ["__beauticode", "/plugins/events", "/plugin/dsh-usage-peak/data"],
+  "blockUrls": ["*/plugin/dsh-usage-peak/data*"],
+  "permissions": [{ "name": "notifications", "setting": "denied" }],
+  "initScripts": [
+    "try { localStorage.setItem('dsh-startup-screen:day', new Date().toISOString().slice(0, 10)); sessionStorage.setItem('dsh-startup-screen:shown', '1'); } catch (e) {}"
+  ],
   "steps": [
     { "goto": "/" },
     { "click": "[data-usage-widget]", "labelText": "打开用量面板" },
@@ -15,6 +19,6 @@
         "fn": "(() => { const text = document.body.innerText; if (!text.includes('读取失败')) throw new Error('error copy missing'); if (text.includes('本月累计')) throw new Error('stale dashboard rendered on failed feed'); const retry = [...document.querySelectorAll('button')].some((node) => node.innerText.trim() === '重试'); if (!retry) throw new Error('retry button missing'); return true; })()"
       }
     },
-    { "screenshot": "failure-401" }
+    { "screenshot": "failure-blocked" }
   ]
 }

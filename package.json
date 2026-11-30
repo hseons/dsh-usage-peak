@@ -22,7 +22,8 @@
     "assets/*.webp",
     "test/*.js",
     "test/ui-check/*.json",
-    "test/ui-check/README.md"
+    "test/ui-check/README.md",
+    "test/ui-check/*.mjs"
   ],
   "dsh": {
     "bundle": {
@@ -73,6 +74,7 @@
     "test": "node --test test/*.test.js",
     "doctor": "node index.js --doctor",
     "doctor:json": "node index.js --doctor --json",
-    "check": "node --check index.js && node --check client.js && npm test"
+    "check": "node --check index.js && node --check client.js && npm test",
+    "uicheck": "node test/ui-check/run.mjs"
   }
 }

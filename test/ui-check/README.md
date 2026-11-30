@@ -2,58 +2,71 @@
 
 真浏览器回归，跑在 DSH Web GUI 上的实际面板，不 mock 数据。四个 flow 对应发布前必查的四条路径：主路径、旧入口、窄屏、失败态。
 
-## 前置条件
-
-- DSH Web 在 `http://127.0.0.1:59312` 运行，且当前浏览器 profile 已登录（ui-check 用同一个 ego profile，登录态共享）。
-- 已安装 `ui-check`（`~/code/project-checks/ui-check`，软链到 `~/.local/bin/ui-check`）。
-- 首次进入若被 dsh-purge 欢迎层或 dsh-startup-screen 启动页挡住，先手动点一次；接受后 profile 里不再出现。
-
-## 跑法
+## 一条命令
 
 ```bash
 cd plugins/dsh-usage-peak
-STAMP=$(date +%Y%m%d-%H%M)
-ui-check --config test/ui-check/main.json    --out ui-check-report/$STAMP/main
-ui-check --config test/ui-check/legacy.json  --out ui-check-report/$STAMP/legacy
-ui-check --config test/ui-check/narrow.json  --out ui-check-report/$STAMP/narrow
-ui-check --config test/ui-check/failure.json --out ui-check-report/$STAMP/failure
+npm run uicheck          # 或 node test/ui-check/run.mjs
 ```
 
-每个目录下有 `report.md`、`result.json`、`shots/`。`report.md` 必须显示 **PASS**，`result.json` 的 `failures` 必须为空。`ui-check-report/` 已在 `.gitignore` 里。
+`run.mjs` 自己会把整条链跑完，不需要预先起服务、也不需要手工造失败态：
+
+1. 用 `dsh --profile web --port 0 --no-open` 起一个**临时** DSH Web，从启动日志里取真实端口与 root token；
+2. 拿 token 换一次会话 cookie，先 `curl` 一遍 `/plugin/dsh-usage-peak/data` 自检（插件没挂上就直接报错退出，不浪费一次浏览器启动）；
+3. 逐条跑四条 flow，每次都把真实端口通过 `--base-url` 传下去，并把 `/?token=…` 作为 bootstrap 首跳，让 ego 拿到登录态；
+4. 跑完关掉这个临时 DSH Web，最后打印 `✅/❌ flow /report.md` 汇总行。
+
+退出码：`0` 全 PASS、`1` 有 flow 失败、`2` 环境问题（缺 dsh / 缺 ui-check / 插件没挂上 / 启动超时）。报告默认落在 `ui-check-report/<UTC 时间戳>/<flow>/`（已在 `.gitignore` 里），每个目录有 `report.md`、`result.json`、`shots/`。
+
+常用参数：
+
+| 参数 | 作用 |
+| --- | --- |
+| `--profile <name>` | 用哪个 profile 起临时 DSH Web，默认 `web`（也可用环境变量 `UI_CHECK_PROFILE`） |
+| `--only main,narrow` | 只跑其中几条，逗号分隔 |
+| `--out <dir>` | 改写报告目录（默认仓库下 `ui-check-report/<时间戳>`） |
+| `--boot-timeout <ms>` | 等服务启动的超时，默认 120000 |
+| `--keep` | 跑完不关 DSH Web（调试用，地址与 token 会打印出来） |
+| `--require` | 缺工具链时报错（退出码 2）而不是跳过；CI 用这个 |
+
+## 前置条件
+
+- 装了 `dsh`（DeepSeek Harness）与 `ui-check`（`~/code/project-checks/ui-check`，软链到 `~/.local/bin/ui-check`，底层是 ego lite）。
+- ego 的 profile 已经登录过 DSH Web 一次。临时实例每次端口不同 = origin 不同，登录态靠 flow 的 bootstrap 首跳现场换，不依赖 profile 里存下的旧 cookie。
+- `dsh-startup-screen` 的启动动画与通知权限由 flow 自己挡掉（见下节），不需要手工点。
 
 ## 四条 flow 各自验什么
 
 | flow | 覆盖 |
 | --- | --- |
-| `main.json` | 胶囊 → 面板 → 1.7.x 四要素：本月累计、月末预计、较上周、缓存省下，外加页脚扫描行 |
+| `main.json` | 胶囊 → 面板 → 1.7.x 四要素：本月累计、月末预计、较上周、缓存省下，外加页脚扫描行与「账本滞后提示 vs `ledger.stale`」的自洽断言 |
 | `legacy.json` | CSV 导出入口、项目下钻（月度行随筛选刷新）、价目输入的可读标签已翻译、保存价目后同步提示 |
 | `narrow.json` | 390×844：侧栏抽屉 → 胶囊 → 面板，无横向溢出、标题单行不折行、KPI 仍在 |
-| `failure.json` | `/data` 返回 401 时显示「读取失败」+ 重试，且不残留上一份数据 |
+| `failure.json` | `/data` 被拦下时显示「读取失败」+ 重试，且不残留上一份数据 |
 
-## 失败态怎么造
+## 失败态怎么造（不再改源码）
 
-`failure.json` 需要 `/data` 真的失败，不能靠前端 mock：
+`failure.json` 用 CDP 的 `Network.setBlockedURLs` 在浏览器层拦掉 `/plugin/dsh-usage-peak/data*`，客户端的 `fetch` 直接 reject，效果与接口挂掉一致。好处是发布代码里不留任何 test hook，也不用改 `index.js`、disable/enable 插件、跑完再还原。
 
-1. 备份并注入 401（`index.js` 的 `/data` handler 里，方法检查之后）：
+配套两条约定：
 
-   ```js
-   sendJson(res, 401, { ok: false, error: 'injected failure for UI acceptance' });
-   return;
-   ```
+- `blockUrls` 里的 glob 同时被 runner 编译成正则，命中的 URL 在 `ignoreUrls` 里也要盖住——被拦下的请求会记进报告的「已拦截请求」，不该算成页面缺陷。
+- `failure.json` 不再关 `failOn.httpError`：没有 401 被真的返回，就没有需要放行的假失败。
 
-2. 重载插件让服务端代码生效：插件管理里把 `dsh-usage-peak` 先 disable 再 enable（或重启 DSH Web）。
-3. 确认注入生效：
+## 两条每台机器都要处理的遮挡
 
-   ```bash
-   curl -s -o /dev/null -w '%{http_code}\n' \
-     -H "Cookie: $(cat /tmp/cookie.txt)" \
-     'http://127.0.0.1:59312/plugin/dsh-usage-peak/data?days=14'
-   # 期望 401
-   ```
+临时实例用的是**本机同一个 profile**，所以 profile 全局加载的插件会影响验收：
 
-4. 跑 `failure.json`，然后立刻还原 `index.js`、再 disable/enable 一次，最后确认 `/data` 回到 200 且 `version` 正确。
+- **通知权限**：DSH Web 会请求通知权限，ego 遇到权限弹窗会停机要求人工接管（`A browser permission prompt for notifications has appeared`）。每条 flow 都用 `permissions: [{ "name": "notifications", "setting": "denied" }]` 在 CDP 层预先拒绝。
+- **启动动画**：`dsh-startup-screen` 会在首屏播一段动画并挡住面板。每条 flow 用 `initScripts` 在页面脚本运行前写入 `dsh-startup-screen:shown` / `dsh-startup-screen:day` 两个标记，动画就不会挂载。
 
-`failure.json` 里 `failOn.httpError` 关掉是故意的：401 是这条 flow 的输入，不是缺陷；预期内的 401 仍会出现在报告的「问题」区，但不应进入失败汇总。
+这两条都有 `test/ui-check-flow.test.js` 守着——改了 flow 忘了带，`npm test` 就红。
+
+## 在 CI 里
+
+`ci.yml` 只跑 `npm run check`，其中已经包含 flow 配置的静态守卫（上面那份测试）；真浏览器验收需要 macOS + GUI + 登录态，托管 runner 给不了。
+
+要跑真浏览器，用 `.github/workflows/ui-check.yml`（手动触发）：给自己的 macOS runner 打上 `[self-hosted, macOS, dsh-ui-check]` 标签，在 Actions 里点 Run workflow 即可，报告会作为 artifact 上传。
 
 ## 已知环境噪音
 

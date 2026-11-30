@@ -65,5 +65,14 @@
     {
       "screenshot": "legacy"
     }
+  ],
+  "permissions": [
+    {
+      "name": "notifications",
+      "setting": "denied"
+    }
+  ],
+  "initScripts": [
+    "try { localStorage.setItem('dsh-startup-screen:day', new Date().toISOString().slice(0, 10)); sessionStorage.setItem('dsh-startup-screen:shown', '1'); } catch (e) {}"
   ]
 }

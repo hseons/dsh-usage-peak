@@ -83,9 +83,9 @@ dsh plugin add dsh-usage-peak
 - DeepSeek Harness 0.2.1-rc.3 与 0.2.2-rc.5（见 `package.json` 的 `dsh.compatibility.dshReleases`）。
 - Node.js >= 22.15（需要 `zlib.zstdDecompressSync`）。
 - 纯 JS，无构建步骤：`client.js` 直接用 `window.__ModuleLoader__` 注册，`require('react')` 由宿主提供。
-- GitHub Actions 在 Node 22 / 24 上跑 `npm run check`（语法检查 + 59 条测试）与 `npm pack --dry-run`。
+- GitHub Actions 在 Node 22 / 24 上跑 `npm run check`（语法检查 + 64 条测试，含 ui-check flow 的静态守卫）与 `npm pack --dry-run`。
 - 接口契约见 [`docs/data-model.md`](docs/data-model.md)：`/data` 每个字段的口径、`month` 预测的 null 规则、告警码、CSV 列与索引文件格式。
-- 界面改动走真浏览器验收：`test/ui-check/` 四条 flow（主路径 / 旧入口 / 390×844 窄屏 / `/data` 401 失败态），跑法与失败态注入见 [`test/ui-check/README.md`](test/ui-check/README.md)。
+- 界面改动走真浏览器验收：`npm run uicheck` 一条命令起临时 DSH Web 并跑完 `test/ui-check/` 的四条 flow（主路径 / 旧入口 / 390×844 窄屏 / `/data` 失败态），细节见 [`test/ui-check/README.md`](test/ui-check/README.md)。
 
 ## 已知限制
 

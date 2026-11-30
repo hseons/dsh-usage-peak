@@ -1,0 +1,40 @@
+name: ui-check
+
+# 真浏览器验收（test/ui-check 的四条 flow）。它需要：
+#   1. ego lite —— 只有 macOS / Windows 有安装包，ubuntu 托管 runner 跑不了；
+#   2. 一个已经登录过 ego 的图形会话 —— 托管 runner 没有 GUI，登录态也无从建立。
+# 所以这条路不进 ci.yml，只留成手动触发：自建 macOS runner 打上
+# [self-hosted, macOS, dsh-ui-check] 标签后，在这里点 Run workflow 才会真正执行。
+# 日常提交仍由 ci.yml 的 `npm run check` 覆盖 flow 配置的静态守卫
+# （test/ui-check-flow.test.js），只有改了界面/flow 才需要走这一趟。
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 用来起临时 DSH Web 的 profile 名
+        required: false
+        default: web
+
+jobs:
+  flows:
+    runs-on: [self-hosted, macOS, dsh-ui-check]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Check toolchain
+        run: |
+          command -v dsh || { echo "::error::缺少 dsh，请在 runner 上装好 DeepSeek Harness"; exit 1; }
+          command -v ui-check || { echo "::error::缺少 ui-check（~/code/project-checks/ui-check 软链到 ~/.local/bin）"; exit 1; }
+          command -v ego-browser || { echo "::error::缺少 ego-browser（ego lite）"; exit 1; }
+      - name: Run the four flows
+        run: node test/ui-check/run.mjs --require --profile "${{ inputs.profile }}"
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-check-report
+          path: ui-check-report/
+          if-no-files-found: warn

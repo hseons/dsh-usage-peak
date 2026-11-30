@@ -4,6 +4,10 @@
   "timeout": 30000,
   "viewport": { "width": 390, "height": 844, "mobile": true, "deviceScaleFactor": 2 },
   "ignoreUrls": ["__beauticode", "/plugins/events"],
+  "permissions": [{ "name": "notifications", "setting": "denied" }],
+  "initScripts": [
+    "try { localStorage.setItem('dsh-startup-screen:day', new Date().toISOString().slice(0, 10)); sessionStorage.setItem('dsh-startup-screen:shown', '1'); } catch (e) {}"
+  ],
   "steps": [
     { "goto": "/" },
     { "click": "[aria-label=\"打开侧边栏\"]", "labelText": "打开窄屏侧栏抽屉" },
