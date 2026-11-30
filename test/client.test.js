@@ -187,3 +187,29 @@ test('client status labels a holiday valley and a makeup workday peak', () => {
   assert.equal(api.statusTip({ now: { peak: true, holiday: null, makeup: '春节' } }, t), '春节 · 调休上班日，按工作日峰谷时段计价');
   assert.equal(api.statusTip({ now: { peak: true, holiday: null, makeup: null } }, t), '');
 });
+
+test('every locale key exists in both languages with the same placeholders', () => {
+  const start = source.indexOf('    const dicts = {');
+  const stop = source.indexOf('\n    };\n', start);
+  const block = source.slice(start, stop);
+  const zhStart = block.indexOf('zh: {');
+  const enStart = block.indexOf('en: {');
+
+  function parse(region) {
+    const map = new Map();
+    const pair = /'([^']+)':\s*'((?:[^'\\]|\\.)*)'/g;
+    let match;
+    while ((match = pair.exec(region)) !== null) {
+      map.set(match[1], (match[2].match(/\{[a-z]+\}/g) || []).sort().join(','));
+    }
+    return map;
+  }
+
+  const zh = parse(block.slice(zhStart, enStart));
+  const en = parse(block.slice(enStart));
+  assert.ok(zh.size > 50, 'zh dictionary parsed');
+  assert.deepEqual([...en.keys()].sort(), [...zh.keys()].sort(), 'zh and en share one key set');
+  for (const [key, placeholders] of zh) {
+    assert.equal(en.get(key), placeholders, `placeholders match for ${key}`);
+  }
+});
