@@ -1,6 +1,6 @@
 name: ui-check
 
-# 真浏览器验收（test/ui-check 的四条 flow），跑在本机常开的 macOS runner 上。
+# 真浏览器验收（test/ui-check 的五条 flow），跑在本机常开的 macOS runner 上。
 #
 # 它需要三样托管 runner 给不了的东西：
 #   1. ego lite —— 只有 macOS / Windows 有安装包，且要连本机已启动的浏览器服务；
@@ -99,7 +99,7 @@ jobs:
 
       - name: Upload reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ui-check-report
           path: ui-check-report/
