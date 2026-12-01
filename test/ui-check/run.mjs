@@ -11,12 +11,15 @@
  *   node test/ui-check/run.mjs                  # 本机，默认 web profile
  *   node test/ui-check/run.mjs --profile web    # 指定 profile
  *   node test/ui-check/run.mjs --require        # 缺工具链时报错而不是跳过（CI 用）
+ *   node test/ui-check/run.mjs --lock-timeout 900000   # 排队等 ego 的上限，默认 15 分钟
+ *
+ * 一台机器同时只能跑一个 ui-check（CI 与本地共用同一个 ego lite），后来的会排队。
  *
  * 退出码：0 = 全部 PASS（或缺工具链且未加 --require），1 = 有 flow 失败，2 = 运行环境问题。
  */
 
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -84,6 +87,85 @@ const dshBin = await which(process.env.UI_CHECK_DSH_BIN || 'dsh');
 if (!dshBin) skip('dsh 命令不存在，UI 验收需要本机装有 DeepSeek Harness');
 const uiCheckBin = process.env.UI_CHECK_BIN || (await which('ui-check'));
 if (!uiCheckBin) skip('ui-check 命令不存在（~/code/project-checks/ui-check 软链到 ~/.local/bin）');
+
+// ------------------------------------------------ 串行闸门：一台机器同时只能有一个 ego 会话
+// CI 和本地 `npm run uicheck` 抢的是同一个 ego lite：第二个起来的会话拿不到标签页，
+// 会在写出 report.md 之前就崩掉，看起来像断言失败（2026-12-01 首次 runner 验证时就撞过一次：
+// main 之后的三个 flow 连 report.md 都没产出，只有空的 shots/）。
+// 用独占锁文件把两者排成队；持有者进程已经不在的残留锁会被接管，避免杀进程后闸门永久卡死。
+const lockPath = path.join(process.env.HOME || process.cwd(), '.dsh', 'cache', 'dsh-usage-peak', 'ui-check.lock');
+const lockWaitMs = Number(option('lock-timeout', '900000')) || 900000;
+
+const pidAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM：进程在，只是不属于当前用户，仍然算活着
+    return Boolean(error && error.code === 'EPERM');
+  }
+};
+
+const readLockHolder = async () => {
+  try {
+    return JSON.parse(await fs.readFile(lockPath, 'utf8'));
+  } catch (error) {
+    // 读到半截 JSON（别人正在写）或锁刚被释放：都当作「暂时不知道持有者」，下一轮重试
+    return null;
+  }
+};
+
+const acquireLock = async () => {
+  await fs.mkdir(path.dirname(lockPath), { recursive: true });
+  const deadline = Date.now() + lockWaitMs;
+  let announced = false;
+  for (;;) {
+    try {
+      const handle = await fs.open(lockPath, 'wx');
+      await handle.writeFile(
+        `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), argv: process.argv.slice(2) })}\n`,
+      );
+      await handle.close();
+      return true;
+    } catch (error) {
+      if (!error || error.code !== 'EEXIST') throw error;
+      const holder = await readLockHolder();
+      if (holder && Number.isInteger(holder.pid) && !pidAlive(holder.pid)) {
+        log(`接管残留锁：pid ${holder.pid} 已不在（${holder.startedAt}）`);
+        await fs.unlink(lockPath).catch(() => {});
+        continue;
+      }
+      if (!announced) {
+        log(`另一个 ui-check 正占着 ego（pid ${holder && holder.pid}），排队等待，最多 ${Math.round(lockWaitMs / 1000)}s…`);
+        announced = true;
+      }
+      if (Date.now() > deadline) return false;
+      await new Promise((resolve) => {
+        setTimeout(resolve, 2000);
+      });
+    }
+  }
+};
+
+if (!(await acquireLock())) {
+  console.error(`ui-check: 等了 ${Math.round(lockWaitMs / 1000)}s 也没等到空的 ego 会话（锁 ${lockPath}）`);
+  process.exit(2);
+}
+
+// exit 钩子只能跑同步代码；只删自己写的锁，别把排队者的锁一起删掉
+process.on('exit', () => {
+  try {
+    if (JSON.parse(readFileSync(lockPath, 'utf8')).pid === process.pid) unlinkSync(lockPath);
+  } catch (error) {
+    // 锁已被清理，或内容不完整：都不需要再做什么
+  }
+});
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    console.error(`ui-check: 收到 ${signal}，释放串行锁后退出`);
+    process.exit(130);
+  });
+}
 
 const selected = only.length ? FLOWS.filter(([name]) => only.includes(name)) : FLOWS;
 if (!selected.length) {

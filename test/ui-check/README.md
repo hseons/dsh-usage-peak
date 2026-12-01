@@ -70,7 +70,7 @@ npm run uicheck          # 或 node test/ui-check/run.mjs
 
 runner 侧的几条约定：
 
-1. **串行**：一台 GUI 机器同时只能跑一份 ego，`concurrency: ui-check-self-hosted` 让后到的排队，不抢占正在跑的那份。
+1. **串行**：一台 GUI 机器同时只能跑一份 ego，`concurrency: ui-check-self-hosted` 让后到的排队，不抢占正在跑的那份；本地 `npm run uicheck` 与 CI 争的是同一个 ego，所以 `run.mjs` 另外用 `~/.dsh/cache/dsh-usage-peak/ui-check.lock` 做进程级互斥——后到的排队等待（默认最多 15 分钟，`--lock-timeout` 可调），持有进程已经消失的残留锁会被接管。
 2. **验的是哪一份代码**：本机 web profile 把 `dsh-usage-peak` link 到 `~/Documents/.../plugins/dsh-usage-peak`，所以 job 验的是那份**工作副本**，不是 checkout 出来的 commit。job 第一步会把「checkout 的 commit」和「工作副本的 commit + 脏状态」都打出来，不一致时给 `::warning::`，不会静默测错东西。
 3. **ego 自己拉起**：ego lite 没在跑时 job 会 `open -a` 拉起并等 30 秒；登录态仍由每条 flow 的 bootstrap 首跳现场换，不依赖 profile 里存的旧 cookie。
 
