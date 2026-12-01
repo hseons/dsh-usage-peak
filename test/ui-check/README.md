@@ -64,9 +64,19 @@ npm run uicheck          # 或 node test/ui-check/run.mjs
 
 ## 在 CI 里
 
-`ci.yml` 只跑 `npm run check`，其中已经包含 flow 配置的静态守卫（上面那份测试）；真浏览器验收需要 macOS + GUI + 登录态，托管 runner 给不了。
+`ci.yml` 只跑 `npm run check`，其中已经包含 flow 配置的静态守卫（上面那份测试）；真浏览器验收要 macOS + Aqua 图形会话 + 已登录过 DSH Web 的 ego profile，托管 runner 给不了。
 
-要跑真浏览器，用 `.github/workflows/ui-check.yml`（手动触发）：给自己的 macOS runner 打上 `[self-hosted, macOS, dsh-ui-check]` 标签，在 Actions 里点 Run workflow 即可，报告会作为 artifact 上传。
+要跑真浏览器，用 `.github/workflows/ui-check.yml`，**runner 已就绪**：本机 `mumu-mac-mini` 以 LaunchAgent 常驻在 mumu 的登录会话里（`~/Library/LaunchAgents/com.mumu.actions-runner.dsh-usage-peak.plist`，工作目录 `~/actions-runner`，日志 `~/Library/Logs/actions-runner-dsh-usage-peak.log`），标签 `[self-hosted, macOS, dsh-ui-check]`。在 Actions 里点 Run workflow 就直接跑，报告作为 artifact 上传（保留 14 天），`--require` 保证缺工具链时是失败而不是静默跳过。
+
+runner 侧的几条约定：
+
+1. **串行**：一台 GUI 机器同时只能跑一份 ego，`concurrency: ui-check-self-hosted` 让后到的排队，不抢占正在跑的那份。
+2. **验的是哪一份代码**：本机 web profile 把 `dsh-usage-peak` link 到 `~/Documents/.../plugins/dsh-usage-peak`，所以 job 验的是那份**工作副本**，不是 checkout 出来的 commit。job 第一步会把「checkout 的 commit」和「工作副本的 commit + 脏状态」都打出来，不一致时给 `::warning::`，不会静默测错东西。
+3. **ego 自己拉起**：ego lite 没在跑时 job 会 `open -a` 拉起并等 30 秒；登录态仍由每条 flow 的 bootstrap 首跳现场换，不依赖 profile 里存的旧 cookie。
+
+runner 的 PATH 与 HTTP(S)_PROXY 写在 `~/actions-runner/.env` 里（本机要走 `127.0.0.1:7900` 代理才能连 github.com），`NO_PROXY` 排除 `127.0.0.1`，不影响临时 DSH Web 的本地请求。机器重启后 launchd 自动拉起；ego 大版本升级后要人工开一次浏览器确认 profile 还在。
+
+不挂 `pull_request` 触发：这是公开仓库，self-hosted runner 接 fork PR 等于让人在你的个人 Mac 上执行任意代码。日常提交交给 `ci.yml`，只有改了界面/flow 才点这一趟。
 
 ## 已知环境噪音
 

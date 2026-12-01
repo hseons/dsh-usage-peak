@@ -94,6 +94,7 @@
 - 实际做法：`npm run uicheck`（`test/ui-check/run.mjs`）一条命令起临时 DSH Web（`--port 0`），从启动日志取端口与 root token，用 `/?token=…` 换会话 cookie 自检 `/data`，再跑四条 flow（主路径 / 旧入口 / 窄屏 390×844 / 失败态），跑完关掉临时实例。报告落 `ui-check-report/<时间戳>/`，`report.md` 必须 PASS。
 - 与最初计划的两处差异：失败态没走「env 开关注入 401」，改用 CDP `Network.setBlockedURLs` 在浏览器层拦 `/plugin/dsh-usage-peak/data*`，发布代码里不留 test hook；真浏览器 job 需要 macOS + 已登录 GUI 会话（ego lite 只有 macOS/Windows 安装包），因此 `ui-check.yml` 是手动触发的 self-hosted job，而 flow 配置本身由 `test/ui-check-flow.test.js` 在 `ci.yml` 里守。
 - 验收：`npm run check` 64 条全绿；`npm run uicheck` 四 flow 全 PASS；退出码分支（SKIP 0 / `--require` 2 / `--only` 不匹配 2）各验一次。
+- 后续（2026-12-01）：自建 runner 落地，`ui-check.yml` 从「等一台 runner」变成「点了就真跑」。本机 `mumu-mac-mini` 以 LaunchAgent 常驻在 Aqua 登录会话（标签 `[self-hosted, macOS, dsh-ui-check]`），job 里补了工具链自检、ego 存活兜底、发起前打印「被验的是哪一份工作副本 + 脏状态」、`concurrency` 串行化。仍不挂 `pull_request`：公开仓库给 fork PR 开 self-hosted runner，等于把个人 Mac 交给陌生人执行任意代码。
 
 ### 11. 口径文档 `docs/data-model.md`
 

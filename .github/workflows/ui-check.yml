@@ -1,12 +1,24 @@
 name: ui-check
 
-# 真浏览器验收（test/ui-check 的四条 flow）。它需要：
-#   1. ego lite —— 只有 macOS / Windows 有安装包，ubuntu 托管 runner 跑不了；
-#   2. 一个已经登录过 ego 的图形会话 —— 托管 runner 没有 GUI，登录态也无从建立。
-# 所以这条路不进 ci.yml，只留成手动触发：自建 macOS runner 打上
-# [self-hosted, macOS, dsh-ui-check] 标签后，在这里点 Run workflow 才会真正执行。
-# 日常提交仍由 ci.yml 的 `npm run check` 覆盖 flow 配置的静态守卫
-# （test/ui-check-flow.test.js），只有改了界面/flow 才需要走这一趟。
+# 真浏览器验收（test/ui-check 的四条 flow），跑在本机常开的 macOS runner 上。
+#
+# 它需要三样托管 runner 给不了的东西：
+#   1. ego lite —— 只有 macOS / Windows 有安装包，且要连本机已启动的浏览器服务；
+#   2. 一个 Aqua 图形会话 —— Chromium 要 WindowServer；
+#   3. 一个已经登录过 DSH Web 的 ego profile。
+# 所以 runner 是自建的（标签 [self-hosted, macOS, dsh-ui-check]，本机 mumu-mac-mini），
+# 以 LaunchAgent 形式活在 mumu 的登录会话里：
+#   ~/Library/LaunchAgents/com.mumu.actions-runner.dsh-usage-peak.plist
+#   ~/actions-runner/（.env 里带 PATH 与 HTTP(S)_PROXY）
+#
+# 只留手动触发，不挂 pull_request：这是公开仓库，self-hosted runner 一旦接 fork PR，
+# 陌生人就能在你的个人 Mac 上执行任意代码。日常提交由 ci.yml 的 `npm run check`
+# 覆盖 flow 配置的静态守卫（test/ui-check-flow.test.js），只有改了界面/flow 才点这一趟。
+#
+# 注意：临时 DSH Web 用的是 profile 里的 dsh-usage-peak，而本机 web profile 把它
+# link 到了 ~/Documents/.../plugins/dsh-usage-peak（开发者的工作副本）。也就是说
+# 这里验的是「这台机器上工作副本里的代码」，不是 checkout 出来的那份 commit。
+# job 里有一道 Report step 会把这个差异显式打出来，不会静默测错东西。
 
 on:
   workflow_dispatch:
@@ -16,21 +28,75 @@ on:
         required: false
         default: web
 
+# 一台 GUI 机器同时只能跑一份 ego：后到的排队，不抢占正在跑的那份。
+concurrency:
+  group: ui-check-self-hosted
+  cancel-in-progress: false
+
 jobs:
   flows:
     runs-on: [self-hosted, macOS, dsh-ui-check]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
+
       - name: Check toolchain
         run: |
-          command -v dsh || { echo "::error::缺少 dsh，请在 runner 上装好 DeepSeek Harness"; exit 1; }
-          command -v ui-check || { echo "::error::缺少 ui-check（~/code/project-checks/ui-check 软链到 ~/.local/bin）"; exit 1; }
-          command -v ego-browser || { echo "::error::缺少 ego-browser（ego lite）"; exit 1; }
+          export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+          for bin in dsh ui-check ego-browser node; do
+            command -v "$bin" >/dev/null || { echo "::error::缺少 $bin（runner 的 PATH=$PATH）"; exit 1; }
+            printf '%-12s %s\n' "$bin" "$(command -v "$bin")"
+          done
+          node --version
+          ego-browser --version || true
+
+      - name: Ensure ego lite is running
+        run: |
+          APP="/Applications/ego lite.app"
+          if ! pgrep -f "$APP/Contents/MacOS/ego lite" >/dev/null; then
+            echo "ego lite 未运行，尝试启动…"
+            open -a "$APP" || true
+            for _ in $(seq 1 30); do
+              pgrep -f "$APP/Contents/MacOS/ego lite" >/dev/null && break
+              sleep 1
+            done
+          fi
+          pgrep -f "$APP/Contents/MacOS/ego lite" >/dev/null || { echo "::error::ego lite 没能起来，登录态无从谈起"; exit 1; }
+          echo "ego lite 在跑"
+
+      - name: Report which code is under test
+        run: |
+          PROFILE="${{ inputs.profile }}"
+          PROFILE_DIR="$HOME/.dsh/profiles/$PROFILE"
+          LINKED="$(node -e '
+            const fs = require("node:fs");
+            const file = process.argv[1] + "/package.json";
+            const deps = JSON.parse(fs.readFileSync(file, "utf8")).dependencies || {};
+            const spec = deps["dsh-usage-peak"] || "";
+            if (spec.startsWith("link:")) process.stdout.write(spec.slice(5));
+            else if (spec.startsWith("file:")) process.stdout.write(spec.slice(5));
+            else process.stdout.write(spec ? "<" + spec + ">" : "");
+          ' "$PROFILE_DIR")"
+          echo "checkout      : $GITHUB_WORKSPACE @ $GITHUB_SHA"
+          echo "被验的代码    : ${LINKED:-<profile 里没有 dsh-usage-peak>}"
+          if [ -d "$LINKED/.git" ]; then
+            TESTED_SHA="$(git -C "$LINKED" rev-parse HEAD)"
+            DIRTY="clean"
+            if [ -n "$(git -C "$LINKED" status --porcelain)" ]; then DIRTY="有未提交改动"; fi
+            echo "被验的 commit : $TESTED_SHA（$DIRTY）"
+            if [ "$TESTED_SHA" != "$GITHUB_SHA" ]; then
+              echo "::warning::profile 指向的工作副本停在 $TESTED_SHA，不是这次触发的 $GITHUB_SHA；先在工作副本里同步到该 commit。"
+            fi
+            if [ "$DIRTY" != "clean" ]; then
+              echo "::warning::工作副本有未提交改动，本次验的是改动后的代码，不是 $GITHUB_SHA 的原始状态。"
+            fi
+          else
+            echo "::warning::profile 指向的路径不是 git 工作副本（$LINKED），无法确认验的是哪一版代码。"
+          fi
+
       - name: Run the four flows
         run: node test/ui-check/run.mjs --require --profile "${{ inputs.profile }}"
+
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -38,3 +104,4 @@ jobs:
           name: ui-check-report
           path: ui-check-report/
           if-no-files-found: warn
+          retention-days: 14

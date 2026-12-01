@@ -86,6 +86,7 @@ dsh plugin add dsh-usage-peak
 - GitHub Actions 在 Node 22 / 24 上跑 `npm run check`（语法检查 + 64 条测试，含 ui-check flow 的静态守卫）与 `npm pack --dry-run`。
 - 接口契约见 [`docs/data-model.md`](docs/data-model.md)：`/data` 每个字段的口径、`month` 预测的 null 规则、告警码、CSV 列与索引文件格式。
 - 界面改动走真浏览器验收：`npm run uicheck` 一条命令起临时 DSH Web 并跑完 `test/ui-check/` 的四条 flow（主路径 / 旧入口 / 390×844 窄屏 / `/data` 失败态），细节见 [`test/ui-check/README.md`](test/ui-check/README.md)。
+- 真浏览器验收在 CI 里也能跑：自建 macOS runner `mumu-mac-mini` 常驻在已登录的图形会话里，标签 `[self-hosted, macOS, dsh-ui-check]`，在 Actions 里手动触发 `ui-check.yml` 即可，报告作为 artifact 上传。它验的是这台机器上 web profile 所 link 的工作副本，触发前先让工作副本停在要验的 commit 上（job 首步会把两边的 commit 与脏状态打出来）。
 
 ## 已知限制
 
