@@ -6,7 +6,8 @@
   "ignoreUrls": ["__beauticode", "/plugins/events"],
   "permissions": [{ "name": "notifications", "setting": "denied" }],
   "initScripts": [
-    "try { localStorage.setItem('dsh-startup-screen:day', new Date().toISOString().slice(0, 10)); sessionStorage.setItem('dsh-startup-screen:shown', '1'); } catch (e) {}"
+    "try { localStorage.setItem('dsh-startup-screen:day', new Date().toISOString().slice(0, 10)); sessionStorage.setItem('dsh-startup-screen:shown', '1'); } catch (e) {}",
+    "try { if (typeof Notification !== \"undefined\") { Object.defineProperty(Notification, \"permission\", { get: () => \"denied\", configurable: true }); Notification.requestPermission = () => Promise.resolve(\"denied\"); } } catch (e) {}"
   ],
   "steps": [
     { "goto": "/" },

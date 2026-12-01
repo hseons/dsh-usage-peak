@@ -57,7 +57,9 @@ npm run uicheck          # 或 node test/ui-check/run.mjs
 
 临时实例用的是**本机同一个 profile**，所以 profile 全局加载的插件会影响验收：
 
-- **通知权限**：DSH Web 会请求通知权限，ego 遇到权限弹窗会停机要求人工接管（`A browser permission prompt for notifications has appeared`）。每条 flow 都用 `permissions: [{ "name": "notifications", "setting": "denied" }]` 在 CDP 层预先拒绝。
+- **通知权限**：`dsh-pet` 在 `initNotify()` 里发现通知开关是开的、而 `Notification.permission` 仍是 `default` 时会立即 `requestPermission()`；ego 遇到权限弹窗会停机并要求人工接管（`A browser permission prompt for notifications has appeared`），整条 flow 直接判红。每条 flow 用 `initScripts` 在**页面任何脚本之前**把 `Notification.permission` 钉成 `denied`、把 `requestPermission` 换成返回 `denied` 的存根。
+
+> 为什么 `permissions` 不够：它走 `Browser.setPermission`，只能按 **origin** 生效。`run.mjs` 给每条 flow 都起随机端口的临时实例，真正被访问的 origin 每次都不同，这条配置在动态端口下拦不住弹窗（2026-12-01 的 CI 失败就是这么来的：main PASS，legacy 起手弹窗，ego `exit 1`，后三条 flow 连 report.md 都没写出来）。`initScripts` 存根与 origin 无关，才是稳的那一层；`permissions` 保留，作为静态 origin（手工 `ui-check https://...`）的兜底。
 - **启动动画**：`dsh-startup-screen` 会在首屏播一段动画并挡住面板。每条 flow 用 `initScripts` 在页面脚本运行前写入 `dsh-startup-screen:shown` / `dsh-startup-screen:day` 两个标记，动画就不会挂载。
 
 这两条都有 `test/ui-check-flow.test.js` 守着——改了 flow 忘了带，`npm test` 就红。
