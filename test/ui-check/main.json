@@ -23,12 +23,6 @@
     {
       "expectText": [
         "body",
-        "月末预计"
-      ]
-    },
-    {
-      "expectText": [
-        "body",
         "较上周"
       ]
     },
@@ -46,8 +40,8 @@
     },
     {
       "evaluate": {
-        "name": "1.7.x 新界面四要素 + 账本状态自洽",
-        "fn": "(() => { const text = document.body.innerText; const month = text.match(/本月累计\\s*¥[\\d,]+\\.[\\d]{2}/); const forecast = text.match(/月末预计\\s*¥[\\d,]+\\.[\\d]{2}/); const week = text.match(/较上周\\s*[-+][\\d.]+%/); const saved = text.match(/缓存省下\\s*¥[\\d,]+\\.[\\d]{2}/); const scan = text.match(/扫描\\s*\\d+\\s*个会话\\s*·\\s*更新\\s*\\d+\\s*·\\s*\\d+\\s*ms/); if (!month) throw new Error('本月累计 not rendered'); if (!forecast) throw new Error('月末预计 not rendered'); if (!week) throw new Error('较上周 not rendered'); if (!saved) throw new Error('缓存省下 not rendered'); if (!scan) throw new Error('footer scan summary not rendered'); const balance = text.match(/余额\\s*¥[\\d,]+\\.[\\d]{2}/); if (!balance) throw new Error('balance pill not rendered'); return fetch('/plugin/dsh-usage-peak/data?days=14', { headers: { accept: 'application/json' } }).then((r) => r.json()).then((feed) => { const stale = feed.ledger && feed.ledger.stale === true; const hinted = text.includes('账本今日未更新') || text.includes('账本记录的不是今天'); if (stale && !hinted) throw new Error('ledger is stale but no hint rendered'); if (!stale && hinted) throw new Error('ledger is fresh but a stale hint is rendered'); return { month: month[0], forecast: forecast[0], week: week[0], saved: saved[0], scan: scan[0], balance: balance[0], ledgerStale: stale }; }); })()"
+        "name": "1.7.x 新界面四要素 + 预测条件 + 账本状态自洽",
+        "fn": "(async () => { const text = document.body.innerText; const month = text.match(/本月累计\\s*¥[\\d,]+\\.[\\d]{2}/); const forecast = text.match(/月末预计\\s*¥[\\d,]+\\.[\\d]{2}/); const week = text.match(/较上周\\s*(?:[-+±][\\d.]+%|—)/); const saved = text.match(/缓存省下\\s*¥[\\d,]+\\.[\\d]{2}/); const scan = text.match(/扫描\\s*\\d+\\s*个会话\\s*·\\s*更新\\s*\\d+\\s*·\\s*\\d+\\s*ms/); if (!month) throw new Error('本月累计 not rendered'); if (!week) throw new Error('较上周 not rendered'); if (!saved) throw new Error('缓存省下 not rendered'); if (!scan) throw new Error('footer scan summary not rendered'); const balance = text.match(/余额\\s*¥[\\d,]+\\.[\\d]{2}/); if (!balance) throw new Error('balance pill not rendered'); const res = await fetch('/plugin/dsh-usage-peak/data?days=14', { headers: { accept: 'application/json' } }); const feed = await res.json(); const expected = feed.month && feed.month.forecast !== null && feed.month.forecast !== undefined; if (expected && !forecast) throw new Error('month.forecast=' + feed.month.forecast + ' but the 月末预计 pill is missing'); if (!expected && forecast) throw new Error('month.forecast is null but a 月末预计 pill rendered: ' + forecast[0]); if (!expected && /月末预计\\s*¥0\\.00/.test(text)) throw new Error('forecast degraded to ¥0.00 instead of being hidden'); const stale = feed.ledger && feed.ledger.stale === true; const hinted = text.includes('账本今日未更新') || text.includes('账本记录的不是今天'); if (stale && !hinted) throw new Error('ledger is stale but no hint rendered'); if (!stale && hinted) throw new Error('ledger is fresh but a stale hint is rendered'); return { month: month[0], forecast: forecast ? forecast[0] : null, forecastExpected: expected, doneDays: feed.month ? feed.month.doneDays : null, week: week[0], saved: saved[0], scan: scan[0], balance: balance[0], ledgerStale: stale }; })()"
       }
     },
     {
