@@ -15,7 +15,8 @@ import path from 'node:path';
 // 允许用环境变量覆盖，便于在本地验证失败分支（落后 / 抓取失败）。
 const CATALOG_URL = process.env.DSH_CATALOG_URL || 'https://awesome-dsh-plugin.com/plugins.json';
 const REGISTRY_URL = process.env.DSH_REGISTRY_URL || 'https://registry.npmjs.org';
-const TIMEOUT_MS = 120_000;
+// 目录 JSON 约 20 MB（gzip 约 5 MB）；慢网络下 20 KB/s 要 4 分钟以上，留足余量。
+const TIMEOUT_MS = Number(process.env.DSH_CATALOG_TIMEOUT_MS) || 600_000;
 
 const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
 const pkg = JSON.parse(await readFile(pkgPath, 'utf8'));
