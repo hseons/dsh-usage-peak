@@ -27,6 +27,12 @@ const BJ_OFFSET = 8 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_DAYS = 14;
 const WINDOW_DAYS = [7, 14, 30];
+// The leaderboard shows this many sessions; the rest is one "other" total so
+// the rank never lies about the window: rows + other always equals the total.
+const SESSION_TOP = 10;
+// Turns read from a log with no session identity (or handed in by tests) land
+// in one bucket, so no spend can silently fall out of the leaderboard.
+const UNKNOWN_SESSION_KEY = '';
 const MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]); // zstd frame magic, little endian
 
 /** CNY per million tokens, [valley, peak]. */
@@ -234,7 +240,11 @@ export function decodeSessionFile(file) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-/** Session header: reads `cwd` from the first `type:"session"` record. */
+/**
+ * Session header: reads `cwd` plus the session identity from the first
+ * `type:"session"` record. Nothing here comes from message bodies: `id` is the
+ * log's own name and `createdAt` is a number on the header line.
+ */
 export function parseSessionMeta(text) {
   const head = String(text || '').slice(0, 8192);
   for (const line of head.split('\n')) {
@@ -246,10 +256,32 @@ export function parseSessionMeta(text) {
       continue;
     }
     if (record && record.type === 'session') {
-      return { cwd: typeof record.cwd === 'string' && record.cwd.trim() ? record.cwd : null };
+      return {
+        cwd: typeof record.cwd === 'string' && record.cwd.trim() ? record.cwd : null,
+        id: typeof record.id === 'string' && record.id.trim() ? record.id.trim() : null,
+        createdAt: Number.isFinite(record.createdAt) ? record.createdAt : null,
+      };
     }
   }
-  return { cwd: null };
+  return { cwd: null, id: null, createdAt: null };
+}
+
+/**
+ * Identity of one session log for the per-session leaderboard.
+ *
+ * The key is the log's location (`<workspace>/<session dir>`) and nothing else,
+ * so it stays stable across rescans, never contains message text, and cannot be
+ * confused with another workspace's session of the same name.
+ */
+export function sessionIdentity(workspaceName, sessionDirName, meta) {
+  const workspace = String(workspaceName || '');
+  const dir = String(sessionDirName || '');
+  return {
+    key: `${workspace}/${dir}`,
+    workspace,
+    id: (meta && typeof meta.id === 'string' && meta.id) || dir,
+    createdAt: meta && Number.isFinite(meta.createdAt) ? meta.createdAt : null,
+  };
 }
 
 /**
@@ -329,7 +361,10 @@ const snapshotCache = new Map(); // [window days, exact project key] -> { builtA
 // rows per file keyed by (mtime, size); unchanged files are reused without
 // touching zstd. Read/write failures fall back to a full scan — a stale cache
 // must never turn into missing data.
-const INDEX_VERSION = 2;
+// Bumped to 3 when rows gained the owning session identity (stored once per
+// file: a session log belongs to exactly one session, so per-row copies would
+// only bloat the index). A v2 index is rejected and rebuilt by a full scan.
+const INDEX_VERSION = 3;
 const INDEX_MAX_BYTES = 20 * 1024 * 1024;
 // Rows older than this are dropped from the index; the widest window is 30 days.
 const INDEX_RETENTION_MS = 35 * DAY_MS;
@@ -362,6 +397,18 @@ function cleanProject(value) {
   return { key: value.key, name: String(value.name ?? ''), path: String(value.path ?? '') };
 }
 
+// Session identity lives on the file entry, not on every row.
+function cleanSession(value) {
+  if (!value || typeof value !== 'object') return null;
+  if (typeof value.key !== 'string' || value.key === '') return null;
+  return {
+    key: value.key,
+    workspace: String(value.workspace ?? ''),
+    id: String(value.id ?? ''),
+    createdAt: Number.isFinite(value.createdAt) ? value.createdAt : null,
+  };
+}
+
 // A row is [startedAt, model, inputTokens, cacheReadTokens, outputTokens].
 function isRow(row) {
   return (
@@ -384,7 +431,12 @@ function loadIndex() {
     indexSource = error && error.code === 'ENOENT' ? 'miss' : 'corrupt';
     return;
   }
-  if (!raw || raw.v !== INDEX_VERSION || !raw.files || typeof raw.files !== 'object') {
+  // A version bump is an expected upgrade, not damage: rebuild silently.
+  if (raw && raw.v !== INDEX_VERSION) {
+    indexSource = 'stale';
+    return;
+  }
+  if (!raw || !raw.files || typeof raw.files !== 'object') {
     indexSource = 'corrupt';
     return;
   }
@@ -394,6 +446,7 @@ function loadIndex() {
       mtimeMs: Number(entry.mtimeMs),
       size: Number(entry.size),
       project: cleanProject(entry.project),
+      session: cleanSession(entry.session),
       rows: entry.rows.filter(isRow),
     });
   }
@@ -403,7 +456,7 @@ function loadIndex() {
 function serializeIndex(now) {
   const files = {};
   for (const [file, entry] of fileIndex) {
-    files[file] = { mtimeMs: entry.mtimeMs, size: entry.size, project: entry.project, rows: entry.rows };
+    files[file] = { mtimeMs: entry.mtimeMs, size: entry.size, project: entry.project, session: entry.session, rows: entry.rows };
   }
   return JSON.stringify({ v: INDEX_VERSION, savedAt: now, files });
 }
@@ -466,6 +519,7 @@ export function collectTurns(options = {}) {
       kept.push(row);
       const turn = { t: row[0], model: row[1], input: row[2], cache: row[3], output: row[4] };
       if (entry.project) turn.project = entry.project;
+      if (entry.session) turn.session = entry.session;
       turns.push(turn);
     }
     if (kept.length !== entry.rows.length) entry.rows = kept;
@@ -504,7 +558,9 @@ export function collectTurns(options = {}) {
       }
       try {
         const text = decodeSessionFile(file);
-        const project = projectInfo(parseSessionMeta(text).cwd, workspace.name);
+        const meta = parseSessionMeta(text);
+        const project = projectInfo(meta.cwd, workspace.name);
+        const identity = sessionIdentity(workspace.name, session.name, meta);
         const rows = parseSessionTurns(text, project).map((turn) => [
           turn.t,
           turn.model,
@@ -512,7 +568,7 @@ export function collectTurns(options = {}) {
           turn.cache,
           turn.output,
         ]);
-        const entry = { mtimeMs: stat.mtimeMs, size: stat.size, project, rows };
+        const entry = { mtimeMs: stat.mtimeMs, size: stat.size, project, session: identity, rows };
         fileIndex.set(file, entry);
         parsed += 1;
         harvest(entry);
@@ -784,6 +840,7 @@ export function aggregateTurns(turns, options = {}) {
   }
   const byDay = new Map();
   const byProject = new Map();
+  const bySession = new Map();
   const unknownModels = new Set();
   const firstKey = dayKey(now - (days - 1) * DAY_MS);
   const todayKey = dayKey(now);
@@ -851,6 +908,51 @@ export function aggregateTurns(turns, options = {}) {
       if (priced.peak) project.peakCost += priced.cost;
       attributedCost += priced.cost;
     }
+
+    // Per-session leaderboard: identity is the log path, never message content.
+    const identity = turn.session && typeof turn.session.key === 'string' && turn.session.key !== '' ? turn.session : null;
+    const sessionKey = identity ? identity.key : UNKNOWN_SESSION_KEY;
+    let session = bySession.get(sessionKey);
+    if (!session) {
+      session = {
+        key: sessionKey,
+        workspace: identity ? String(identity.workspace || '') : '',
+        id: identity ? String(identity.id || '') : '',
+        createdAt: identity && Number.isFinite(identity.createdAt) ? identity.createdAt : null,
+        project: turn.project && turn.project.key
+          ? { key: turn.project.key, name: turn.project.name, path: turn.project.path }
+          : null,
+        calls: 0,
+        cost: 0,
+        tokens: 0,
+        firstAt: 0,
+        lastAt: 0,
+        models: {},
+      };
+      bySession.set(sessionKey, session);
+    }
+    if (!session.project && turn.project && turn.project.key) {
+      session.project = { key: turn.project.key, name: turn.project.name, path: turn.project.path };
+    }
+    session.calls += 1;
+    session.cost += priced.cost;
+    session.tokens += priced.tokens;
+    if (!session.firstAt || turn.t < session.firstAt) session.firstAt = turn.t;
+    if (turn.t > session.lastAt) session.lastAt = turn.t;
+    const modelId = priced.price.id;
+    const modelSlot =
+      session.models[modelId] ||
+      (session.models[modelId] = {
+        id: modelId,
+        label: priced.price.label,
+        estimated: priced.unknown,
+        calls: 0,
+        cost: 0,
+        tokens: 0,
+      });
+    modelSlot.calls += 1;
+    modelSlot.cost += priced.cost;
+    modelSlot.tokens += priced.tokens;
   }
 
   const window = [];
@@ -928,12 +1030,47 @@ export function aggregateTurns(turns, options = {}) {
     }))
     .sort((a, b) => b.cost - a.cost || a.name.localeCompare(b.name));
 
+  // Leaderboard rows are the top sessions by spend; `total` covers every
+  // session in the window so `rows + other` reconciles with the window total.
+  const sessionsAll = [...bySession.values()].sort(
+    (a, b) => b.cost - a.cost || b.lastAt - a.lastAt || a.key.localeCompare(b.key),
+  );
+  const sessionTotal = sessionsAll.reduce((sum, session) => sum + session.cost, 0);
+  const ranked = sessionsAll.slice(0, SESSION_TOP).map((session) => ({
+    key: session.key,
+    workspace: session.workspace,
+    id: session.id,
+    createdAt: session.createdAt,
+    project: session.project,
+    calls: session.calls,
+    tokens: session.tokens,
+    cost: round(session.cost),
+    firstAt: session.firstAt,
+    lastAt: session.lastAt,
+    models: Object.values(session.models)
+      .map((model) => ({ ...model, cost: round(model.cost) }))
+      .sort((a, b) => b.cost - a.cost || a.id.localeCompare(b.id)),
+  }));
+  const shownCost = ranked.reduce((sum, session) => sum + session.cost, 0);
+  const rest = sessionsAll.slice(SESSION_TOP);
+  const sessions = {
+    count: sessionsAll.length,
+    total: round(sessionTotal),
+    // Signed residual (not clamped): if rounding ever pushed the top rows past
+    // the total, a negative "other" would surface the drift instead of hiding it.
+    otherCost: round(sessionTotal - shownCost),
+    otherCalls: rest.reduce((sum, session) => sum + session.calls, 0),
+    otherTokens: rest.reduce((sum, session) => sum + session.tokens, 0),
+    rows: ranked,
+  };
+
   return {
     windowDays: days,
     today,
     hours: today ? today.hours : [],
     window,
     projects,
+    sessions,
     attributedCost: round(attributedCost),
     selectedProject: null,
     projectOptions: projects,
@@ -1060,6 +1197,7 @@ export function buildSnapshot(options = {}) {
     hours: agg.hours,
     days: agg.window,
     projects: agg.projects,
+    sessions: agg.sessions,
     selectedProject,
     projectOptions: global.projects,
     globalTodayCost: global.today.cost,
@@ -1084,6 +1222,9 @@ export function buildSnapshot(options = {}) {
       // An empty dashboard should explain itself rather than look like ¥0 spend.
       ...(lastScan && lastScan.files === 0 && lastScan.failed === 0 ? [{ code: 'no-sessions' }] : []),
       ...(lastScan && lastScan.index === 'corrupt' ? [{ code: 'index-corrupt' }] : []),
+      // A session file that cannot be read hides real spend; say so instead of
+      // letting the numbers quietly come up short.
+      ...(lastScan && lastScan.failed > 0 ? [{ code: 'session-unreadable', count: lastScan.failed }] : []),
     ],
   };
 
@@ -1116,6 +1257,40 @@ function csvTable(rows) {
 }
 
 export function buildCsv(payload, scope = 'days') {
+  if (scope === 'sessions') {
+    // Same reconciliation rule as the panel: the ranked rows plus a final
+    // "other" row always add up to the window total.
+    const rows = [['session', 'workspace', 'session_id', 'project', 'calls', 'tokens', 'cost', 'first_at', 'last_at']];
+    const sessions = (payload && payload.sessions) || { rows: [], otherCost: 0 };
+    const stamp = (value) => (value ? new Date(value).toISOString() : '');
+    for (const session of sessions.rows || []) {
+      rows.push([
+        session.key,
+        session.workspace,
+        session.id,
+        session.project ? session.project.path || session.project.name : '',
+        session.calls,
+        session.tokens,
+        session.cost,
+        stamp(session.firstAt),
+        stamp(session.lastAt),
+      ]);
+    }
+    if (sessions.otherCost) {
+      rows.push([
+        'other',
+        '',
+        '',
+        '',
+        sessions.otherCalls || 0,
+        sessions.otherTokens || 0,
+        round(sessions.otherCost),
+        '',
+        '',
+      ]);
+    }
+    return csvTable(rows);
+  }
   if (scope === 'projects') {
     const rows = [['project', 'path', 'calls', 'tokens', 'cost', 'peak_cost', 'share']];
     for (const project of (payload && payload.projects) || []) {
@@ -1252,7 +1427,8 @@ export function apply(ctx) {
       }
       const url = new URL(req.url || '/', 'http://127.0.0.1');
       const days = normalizeDays(url.searchParams.get('days'));
-      const scope = url.searchParams.get('scope') === 'projects' ? 'projects' : 'days';
+      const requestedScope = url.searchParams.get('scope');
+      const scope = requestedScope === 'projects' || requestedScope === 'sessions' ? requestedScope : 'days';
       const project = url.searchParams.get('project');
       const pricing = url.searchParams.get('pricing');
       try {
@@ -1293,9 +1469,13 @@ function doctorReport(now) {
     indexBytes = null;
   }
   const models = new Map();
+  const sessionKeys = new Set();
+  let unattributed = 0;
   for (const turn of turns) {
     const key = turn.model || 'unknown';
     models.set(key, (models.get(key) || 0) + 1);
+    if (turn.session && turn.session.key) sessionKeys.add(turn.session.key);
+    else unattributed += 1;
   }
   return {
     version: VERSION,
@@ -1311,6 +1491,10 @@ function doctorReport(now) {
       dropped: scan.dropped || 0,
       ms: scan.ms || 0,
     },
+    // How many distinct logs the leaderboard can name, and how many turns the
+    // scan could not attribute to any of them.
+    sessionKeys: sessionKeys.size,
+    unattributedTurns: unattributed,
     index: { file: indexFile, bytes: indexBytes, source: scan.index || 'miss', wrote: Boolean(scan.wrote) },
     models: [...models]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
@@ -1338,12 +1522,15 @@ function runDoctor(args) {
     `${NS} ${report.version} · ${report.day} · ${report.turns} turns`,
     `sessions  ${report.sessions.root}`,
     `          ${report.sessions.files} files · parsed ${report.sessions.parsed} · reused ${report.sessions.reused} · failed ${report.sessions.failed} · pruned ${report.sessions.pruned} · ${ms(report.sessions.ms)}`,
+    `sessions  ${report.sessionKeys} keys · ${report.unattributedTurns} unattributed turns`,
     `index     ${report.index.file} (${report.index.bytes === null ? 'missing' : `${report.index.bytes} B`}) · ${report.index.source}${report.index.wrote ? ' → written' : ''}`,
     `ledger    ${report.ledger.ok ? `${report.ledger.date || 'no date'} · today ${report.ledger.todayUsage ?? '?'} · balance ${report.ledger.balance ?? '?'}` : 'missing'} ${report.ledger.file}`,
     `calendar  ${report.calendar.years} years · ${report.calendar.holidays} holidays · ${report.calendar.workdays} make-up workdays`,
     `models    ${report.models.map((entry) => `${entry.model} ${entry.calls}`).join(' · ') || 'none'}`,
   ];
   if (report.sessions.files === 0) lines.push('note      no session files under this home directory');
+  if (report.unattributedTurns > 0)
+    lines.push(`note      ${report.unattributedTurns} turn(s) carry no session identity; they show as one unknown row`);
   if (report.sessions.failed > 0) lines.push(`note      ${report.sessions.failed} file(s) could not be read and will be retried`);
   process.stdout.write(`${lines.join('\n')}\n`);
 }

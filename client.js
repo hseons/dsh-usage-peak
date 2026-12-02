@@ -62,6 +62,7 @@ window.__ModuleLoader__.load({
         'warn.calendarMissing': '以下年份还没有节假日数据，峰谷按周一至周五计算：',
         'warn.noSessions': '没有找到会话日志：先和模型对话一次，或检查 ~/.dsh/sessions',
         'warn.indexCorrupt': '扫描索引已损坏，本次回退为全量解析',
+        'warn.sessionUnreadable': '有 {n} 个会话文件读不出来，这部分花费未计入',
         'warn.ledgerStale': '账本今日未更新，花费以会话日志为准',
         'warn.ledgerMismatch': '账本记录的不是今天，余额可能滞后',
         'footer.calendar': '峰谷已计入节假日与调休：',
@@ -127,6 +128,19 @@ window.__ModuleLoader__.load({
         'projects.cost': '花费',
         'projects.share': '占比',
         'projects.empty': '这个窗口内还没有项目数据',
+        'sessions.title': '会话排行 Top 10',
+        'sessions.hint': '{n} 个会话 · 合计 {total}',
+        'sessions.name': '会话',
+        'sessions.last': '末次活跃',
+        'sessions.other': '其余 {n} 个会话',
+        'sessions.empty': '这个窗口内还没有会话数据',
+        'sessions.unknown': '未知会话',
+        'sessions.expand': '展开',
+        'sessions.collapse': '收起',
+        'sessions.showModels': '展开模型构成',
+        'sessions.hideModels': '收起模型构成',
+        'sessions.modelsTitle': '模型构成',
+        'sessions.teaser': '花费最高：{name} {cost}',
         'models.title': '按模型',
         'models.hint': '窗口内',
         'models.other': '其他 · 按 Flash 估算',
@@ -136,6 +150,8 @@ window.__ModuleLoader__.load({
         'export.projects': '项目 CSV',
         'export.daysTitle': '导出每日数据 CSV',
         'export.projectsTitle': '导出项目数据 CSV',
+        'export.sessions': '会话 CSV',
+        'export.sessionsTitle': '导出会话数据 CSV',
 
         'chart.hours': '今日每小时花费',
         'chart.hoursHint': '橙 峰时 · 绿 谷时 · 悬停或聚焦看详情',
@@ -214,6 +230,7 @@ window.__ModuleLoader__.load({
         'warn.calendarMissing': 'No holiday data for these years, peak hours fall back to Mon-Fri:',
         'warn.noSessions': 'No session logs found: talk to a model once, or check ~/.dsh/sessions',
         'warn.indexCorrupt': 'The scan index was corrupt; this run re-parsed every session file',
+        'warn.sessionUnreadable': '{n} session file(s) could not be read; their spend is missing from these totals',
         'warn.ledgerStale': 'The ledger has not updated today; spend is read from session logs',
         'warn.ledgerMismatch': 'The ledger is from another day; its balance may lag behind',
         'footer.calendar': 'Peak hours include holidays and makeup workdays:',
@@ -279,6 +296,19 @@ window.__ModuleLoader__.load({
         'projects.cost': 'Spend',
         'projects.share': 'Share',
         'projects.empty': 'No project data in this window',
+        'sessions.title': 'Top 10 sessions',
+        'sessions.hint': '{n} sessions · {total} total',
+        'sessions.name': 'Session',
+        'sessions.last': 'Last seen',
+        'sessions.other': '{n} more sessions',
+        'sessions.empty': 'No session data in this window',
+        'sessions.unknown': 'Unknown session',
+        'sessions.expand': 'Expand',
+        'sessions.collapse': 'Collapse',
+        'sessions.showModels': 'Show model breakdown',
+        'sessions.hideModels': 'Hide model breakdown',
+        'sessions.modelsTitle': 'Models',
+        'sessions.teaser': 'Top: {name} {cost}',
         'models.title': 'By model',
         'models.hint': 'in window',
         'models.other': 'Other · Flash estimate',
@@ -288,6 +318,8 @@ window.__ModuleLoader__.load({
         'export.projects': 'Projects CSV',
         'export.daysTitle': 'Export daily CSV',
         'export.projectsTitle': 'Export project CSV',
+        'export.sessions': 'Sessions CSV',
+        'export.sessionsTitle': 'Export session CSV',
 
         'chart.hours': 'Cost per hour today',
         'chart.hoursHint': 'orange peak · green valley · hover or focus for details',
@@ -397,6 +429,20 @@ window.__ModuleLoader__.load({
       return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
     }
 
+    /** Month-day + time for leaderboard rows: 11-30 14:05 (local, Beijing). */
+    function monthDay(ts) {
+      if (!Number.isFinite(ts) || ts <= 0) return '—';
+      const date = new Date(ts);
+      const pad = (value) => String(value).padStart(2, '0');
+      return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock(ts)}`;
+    }
+
+    /** Opaque session id shown short; the full key stays in the tooltip. */
+    function shortSessionId(id) {
+      const clean = String(id || '').replace(/^session-/, '');
+      return clean.length > 8 ? clean.slice(0, 8) : clean;
+    }
+
     /** Short numeric countdown: 27分 / 1:27 / 3:19. */
     function countdown(ms, t) {
       const total = Math.max(0, Math.round(ms / 60000));
@@ -427,6 +473,50 @@ window.__ModuleLoader__.load({
     const PRICING_IDS = DEFAULT_PRICING.map((price) => price.id);
     const PRICING_MAX = 1e7;
     const tint = (color, amount = 10) => `color-mix(in srgb, ${color} ${amount}%, transparent)`;
+
+    /*
+     * Wallpaper plugins (beauticode and the like) re-express every DSH surface
+     * token as a translucent tint of the palette, so "the panel background" is
+     * no longer a color we can reason about: in a *light* wallpaper the plate
+     * turns near-white while the dark theme keeps its near-white labels, and the
+     * KPI hint, the ledger notice and the pill's "余额" label dissolve into it.
+     *
+     * Re-anchor the three tokens this plugin paints with to their opaque static
+     * palette values, scoped to the plugin's own roots only: the rest of the
+     * shell keeps the glass treatment, our dashboard reads on its own surface.
+     * Tertiary label is raised to secondary — the same trade the host's own
+     * readable-surfaces bridge makes for plugin pages, because tertiary on an
+     * opaque light plate is only ~3.8:1.
+     *
+     * The literals are the fallbacks for hosts that do not ship the static
+     * palette; without them the alias would stay invalid and nothing changes.
+     */
+    const SURFACE_ATTR = 'data-usage-surface';
+    const SURFACE_CSS = `
+[${SURFACE_ATTR}] {
+  --dsw-alias-bg-base: var(--dsw-static-neutral-bluish-00, #ffffff);
+  --dsw-alias-bg-layer-1: var(--dsw-static-neutral-bluish-00, #ffffff);
+  --dsw-alias-bg-layer-2: var(--dsw-static-neutral-bluish-55, #f5f7fa);
+  --dsw-alias-label-tertiary: var(--dsw-alias-label-secondary);
+}
+:is(body, html)[data-ds-dark-theme] [${SURFACE_ATTR}] {
+  --dsw-alias-bg-base: var(--dsw-static-neutral-bluish-950, #151517);
+  --dsw-alias-bg-layer-1: var(--dsw-static-neutral-bluish-875, #232324);
+  --dsw-alias-bg-layer-2: var(--dsw-static-neutral-bluish-850, #2c2c2e);
+}
+[${SURFACE_ATTR}="panel"] {
+  background-color: var(--dsw-alias-bg-base);
+}
+`;
+
+    /** Install the scoped surface CSS once; the returned function removes it. */
+    function installSurfaceStyle() {
+      const style = document.createElement('style');
+      style.dataset.usagePeakSurface = 'true';
+      style.textContent = SURFACE_CSS;
+      document.head.append(style);
+      return () => style.remove();
+    }
 
     function clonePricing(table) {
       return (table || DEFAULT_PRICING).map((price) => ({
@@ -715,7 +805,7 @@ window.__ModuleLoader__.load({
       const { data } = useFeed(DEFAULT_DAYS, '', pricing);
       const rail = !!props.rail;
       const open = typeof props.onOpen === 'function' ? props.onOpen : null;
-      const rootProps = { 'data-usage-widget': '', title: '' };
+      const rootProps = { 'data-usage-widget': '', [SURFACE_ATTR]: 'pill', title: '' };
 
       const peak = data ? data.now.peak : null;
       const loading = !data;
@@ -756,7 +846,9 @@ window.__ModuleLoader__.load({
         padding: '0 8px',
         borderRadius: 999,
         border: `1px solid ${walletAlert ? walletTone : C.border}`,
-        background: walletAlert ? tint(walletTone, 8) : 'transparent',
+        // A solid chip, not a transparent one: the sidebar row behind it is
+        // glass under a wallpaper, so transparent text sat on the wallpaper.
+        background: walletAlert ? `color-mix(in srgb, ${walletTone} 14%, ${C.layer1})` : C.layer1,
         fontSize: 10.5,
         lineHeight: '19px',
         color: C.text2,
@@ -1364,6 +1456,107 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /**
+     * Per-session leaderboard. Identity comes from the log path only, so a row
+     * reads as "<project> · <short id>"; clicking it reveals that session's
+     * model split instead of navigating anywhere (there is no per-session view).
+     */
+    function SessionTable(props) {
+      const { sessions, t } = props;
+      const [openKey, setOpenKey] = useState(null);
+      const rows = (sessions && Array.isArray(sessions.rows) ? sessions.rows : []).filter(
+        (session) => session && session.calls > 0,
+      );
+      if (!rows.length) {
+        return h('span', { style: { fontSize: 11.5, color: C.text3 } }, t('sessions.empty'));
+      }
+      const head = [t('sessions.name'), t('sessions.last'), t('projects.calls'), t('projects.tokens'), t('projects.cost')];
+      const name = (session) => (session.project && session.project.name ? session.project.name : t('sessions.unknown'));
+      const title = (session) => (session.project && session.project.path ? session.project.path : '') + (session.key ? ` · ${session.key}` : '');
+      return h(
+        'div',
+        { style: { maxHeight: 260, overflow: 'auto', margin: '0 -2px' } },
+        h(
+          'table',
+          { style: { width: '100%', borderCollapse: 'collapse', fontSize: 11.5 } },
+          h(
+            'thead',
+            null,
+            h(
+              'tr',
+              null,
+              head.map((label, index) =>
+                h('th', { key: label, style: cellHead(index === 0 || index === 1 ? 'left' : 'right') }, label),
+              ),
+            ),
+          ),
+          h(
+            'tbody',
+            null,
+            rows.map((session) => {
+              const expanded = openKey === session.key;
+              const modelLine = (model) =>
+                `${model.id === 'other' ? t('models.other') : model.label} · ${model.calls} · ${tokens(model.tokens, t)} · ${model.estimated ? `≈ ${yuan(model.cost)}` : yuan(model.cost)}`;
+              return [
+                h(
+                  'tr',
+                  { key: session.key || `row-${session.lastAt}`, title: title(session) },
+                  h(
+                    'td',
+                    { style: { ...cellBody, color: C.text, maxWidth: 220 } },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        onClick: () => setOpenKey(expanded ? null : session.key),
+                        'aria-expanded': expanded ? 'true' : 'false',
+                        'aria-label': expanded ? t('sessions.hideModels') : t('sessions.showModels'),
+                        title: title(session),
+                        style: { border: 0, background: 'transparent', padding: 0, color: C.cache, cursor: 'pointer', font: 'inherit', textAlign: 'left', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' },
+                      },
+                      name(session),
+                    ),
+                    h(
+                      'div',
+                      { style: { fontSize: 10, color: C.text3, fontVariantNumeric: 'tabular-nums' } },
+                      session.id ? shortSessionId(session.id) : t('sessions.unknown'),
+                    ),
+                  ),
+                  h('td', { style: { ...cellBody, textAlign: 'left', color: C.text3, fontVariantNumeric: 'tabular-nums' } }, monthDay(session.lastAt)),
+                  h('td', { style: { ...cellBody, textAlign: 'right' } }, session.calls),
+                  h('td', { style: { ...cellBody, textAlign: 'right' } }, tokens(session.tokens, t)),
+                  h('td', { style: { ...cellBody, textAlign: 'right' } }, yuan(session.cost)),
+                ),
+                expanded
+                  ? h(
+                      'tr',
+                      { key: `${session.key || 'row'}-models` },
+                      h(
+                        'td',
+                        { colSpan: 5, style: { padding: '2px 8px 7px 22px', color: C.text2, fontSize: 10.5, lineHeight: '17px' } },
+                        h('div', { style: { color: C.text3, marginBottom: 1 } }, t('sessions.modelsTitle')),
+                        (session.models || []).map((model) => h('div', { key: model.id }, modelLine(model))),
+                      ),
+                    )
+                  : null,
+              ];
+            }),
+            (sessions.otherCost || 0) > 0
+              ? h(
+                  'tr',
+                  { key: 'other' },
+                  h(
+                    'td',
+                    { colSpan: 5, style: { ...cellBody, color: C.text3, borderTop: `1px solid ${C.border}` } },
+                    `${t('sessions.other').replace('{n}', String(Math.max(0, (sessions.count || 0) - rows.length)))} · ${yuan(sessions.otherCost)}`,
+                  ),
+                )
+              : null,
+          ),
+        ),
+      );
+    }
+
     function ModelTable(props) {
       const { models, t } = props;
       const rows = (models || []).filter((model) => model.calls > 0);
@@ -1514,6 +1707,7 @@ window.__ModuleLoader__.load({
       const t = props.t;
       const [days, setDays] = useState(props.days || 14);
       const [project, setProject] = useState('');
+      const [sessionsOpen, setSessionsOpen] = useState(false);
       const pricing = usePricing();
       const pricingKey = pricingParam(pricing);
       const feed = useFeed(days, project, pricing);
@@ -1655,6 +1849,8 @@ window.__ModuleLoader__.load({
                         ? t('warn.noSessions')
                         : warning.code === 'index-corrupt'
                         ? t('warn.indexCorrupt')
+                        : warning.code === 'session-unreadable'
+                        ? t('warn.sessionUnreadable').replace('{n}', String(warning.count || 0))
                         : String(warning.code || warning),
                 ),
               ),
@@ -1838,6 +2034,73 @@ window.__ModuleLoader__.load({
           ),
         );
 
+        // Session leaderboard sits directly under the project table: both answer
+        // "where did the money go", but sessions are the finer grain, so the
+        // block starts collapsed and only the top cost is shown until asked.
+        const sessionsData =
+          data.sessions && Array.isArray(data.sessions.rows)
+            ? data.sessions
+            : { count: 0, total: 0, otherCost: 0, otherCalls: 0, otherTokens: 0, rows: [] };
+        if (sessionsData.count > 0 || sessionsData.rows.length > 0) {
+          const top = sessionsData.rows[0];
+          const topName = top && top.project && top.project.name ? top.project.name : t('sessions.unknown');
+          body.push(
+            h(
+              Card,
+              { key: 'sessions' },
+              h(CardTitle, {
+                title: t('sessions.title'),
+                hint: t('sessions.hint')
+                  .replace('{n}', String(sessionsData.count || 0))
+                  .replace('{total}', yuan(sessionsData.total || 0)),
+                action: h(
+                  'span',
+                  { style: { display: 'inline-flex', alignItems: 'center', gap: 8 } },
+                  h(
+                    'a',
+                    {
+                      href: `${feedUrl(EXPORT_URL, windowDays, project, false, pricingKey)}&scope=sessions`,
+                      download: '',
+                      title: t('export.sessionsTitle'),
+                      style: { color: C.cache, textDecoration: 'none', fontWeight: 500 },
+                    },
+                    t('export.sessions'),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      onClick: () => setSessionsOpen(!sessionsOpen),
+                      'aria-expanded': sessionsOpen ? 'true' : 'false',
+                      'aria-controls': 'usage-sessions',
+                      style: {
+                        border: `1px solid ${C.border}`,
+                        background: C.layer2,
+                        color: C.text2,
+                        padding: '2px 9px',
+                        borderRadius: 6,
+                        fontSize: 10.5,
+                        cursor: 'pointer',
+                        font: 'inherit',
+                      },
+                    },
+                    sessionsOpen ? t('sessions.collapse') : t('sessions.expand'),
+                  ),
+                ),
+              }),
+              sessionsOpen
+                ? h('div', { id: 'usage-sessions' }, h(SessionTable, { sessions: sessionsData, t }))
+                : h(
+                    'span',
+                    { style: { fontSize: 11.5, color: C.text3 } },
+                    top
+                      ? t('sessions.teaser').replace('{name}', topName).replace('{cost}', yuan(top.cost))
+                      : t('sessions.empty'),
+                  ),
+            ),
+          );
+        }
+
         body.push(
           h(
             Card,
@@ -1853,6 +2116,7 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         {
+          [SURFACE_ATTR]: 'panel',
           style: {
             padding: '20px 24px 32px',
             display: 'flex',
@@ -2047,6 +2311,7 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale', 'layout'],
       apply(ctx) {
         ctx.effect(() => ctx.locale && ctx.locale.register(NS, dicts), 'dsh-usage-peak: dictionaries');
+        ctx.effect(installSurfaceStyle, 'dsh-usage-peak: surface tokens');
         const t = makeT(ctx);
 
         const openPanel = () => {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * ui-check 编排器：一条命令跑完 test/ui-check 的四条 flow。
+ * ui-check 编排器：一条命令跑完 test/ui-check 下登记的全部 flow。
  *
  * 它自己做三件事，取代原来「手工起 59312 上的 DSH Web + 手工注入 401」：
  *   1. 用 --port 0 起一个临时 DSH Web，从日志里取真实端口和登录 token；
@@ -31,6 +31,8 @@ const FLOWS = [
   ['legacy', '旧入口'],
   ['narrow', '窄屏'],
   ['failure', '失败态'],
+  ['light', '浅色壁纸对比度'],
+  ['sessions', '会话排行'],
 ];
 
 const argv = process.argv.slice(2);

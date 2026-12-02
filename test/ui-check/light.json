@@ -1,0 +1,52 @@
+{
+  "name": "dsh-usage-peak 1.7.x · 浅色壁纸对比度",
+  "baseUrl": "http://127.0.0.1:59312",
+  "timeout": 40000,
+  "ignoreUrls": [
+    "__beauticode",
+    "/plugins/events"
+  ],
+  "permissions": [
+    {
+      "name": "notifications",
+      "setting": "denied"
+    }
+  ],
+  "initScripts": [
+    "try { localStorage.setItem('dsh-startup-screen:day', new Date().toISOString().slice(0, 10)); sessionStorage.setItem('dsh-startup-screen:shown', '1'); } catch (e) {}",
+    "try { if (typeof Notification !== \"undefined\") { Object.defineProperty(Notification, \"permission\", { get: () => \"denied\", configurable: true }); Notification.requestPermission = () => Promise.resolve(\"denied\"); } } catch (e) {}"
+  ],
+  "steps": [
+    {
+      "goto": "/"
+    },
+    {
+      "waitFor": "[data-usage-widget]"
+    },
+    {
+      "click": "[data-usage-widget]",
+      "labelText": "从侧栏胶囊打开用量面板"
+    },
+    {
+      "waitForText": "本月累计"
+    },
+    {
+      "evaluate": {
+        "name": "注入浅色壁纸（beauticode light tone 玻璃令牌）",
+        "fn": "(() => {\n  const root = document.documentElement;\n  root.setAttribute('data-bc-active', 'true');\n  root.setAttribute('data-bc-resolved-tone', 'light');\n  if (!document.getElementById('bc-fixture-style')) {\n    const style = document.createElement('style');\n    style.id = 'bc-fixture-style';\n    style.textContent = [\n      'html[data-bc-active=\"true\"], html[data-bc-active=\"true\"] body { background: transparent !important; }',\n      'html[data-bc-active=\"true\"] body {',\n      '  --dsw-alias-bg-base: rgba(248, 250, 252, 0.12);',\n      '  --dsw-alias-bg-layer-1: rgba(255, 255, 255, 0.28);',\n      '  --dsw-alias-bg-layer-2: rgba(248, 250, 252, 0.32);',\n      '  --dsw-alias-bg-layer-3: color-mix(in srgb, #ffffff 36%, transparent);',\n      '  --dsw-alias-bg-overlay: rgba(255, 255, 255, 0.14);',\n      '  --dsw-specific-sidebar-fill: color-mix(in srgb, #f9fafb 36%, transparent);',\n      '  --dsw-specific-input-major: var(--dsw-specific-sidebar-fill);',\n      '}',\n      'html[data-bc-active=\"true\"] #root { position: relative; z-index: 1; background: transparent !important; }',\n      '#bc-fixture-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none;',\n      '  background:',\n      '    radial-gradient(38% 42% at 24% 28%, #eaf3ff 0%, rgba(234, 243, 255, 0) 60%),',\n      '    radial-gradient(34% 38% at 74% 22%, #ffe8f4 0%, rgba(255, 232, 244, 0) 62%),',\n      '    radial-gradient(40% 46% at 58% 78%, #fff6d8 0%, rgba(255, 246, 216, 0) 64%),',\n      '    linear-gradient(160deg, #fbfdff 0%, #f4f8ff 46%, #fdf7fb 100%);',\n      '  }',\n    ].join('\\n');\n    document.head.append(style);\n  }\n  let stage = document.getElementById('bc-fixture-bg');\n  if (!stage) {\n    stage = document.createElement('div');\n    stage.id = 'bc-fixture-bg';\n    document.body.append(stage);\n  }\n  const panel = document.querySelector('[data-usage-surface=\"panel\"]');\n  if (!panel) throw new Error('dashboard panel not mounted');\n  return {\n    tone: root.dataset.bcResolvedTone,\n    panelBackground: getComputedStyle(panel).backgroundColor,\n  };\n})()"
+      }
+    },
+    {
+      "wait": 600
+    },
+    {
+      "evaluate": {
+        "name": "面板底不透明，关键小字对比度 ≥ 4.5:1（去掉底板应显著变差）",
+        "fn": "(() => {\n  const parseColor = (value) => {\n    const text = String(value);\n    const numbers = (raw) => raw.split(/[,\\s\\/]+/).filter((part) => part !== '').map(Number);\n    const legacy = text.match(/rgba?\\(([^)]*)\\)/);\n    if (legacy) {\n      const parts = numbers(legacy[1]);\n      if (parts.length < 3 || parts.some((part) => Number.isNaN(part))) return null;\n      return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };\n    }\n    // color-mix() over an opaque color serializes as color(srgb …) with 0..1 floats.\n    const wide = text.match(/color\\(srgb\\s+([^)]*)\\)/);\n    if (wide) {\n      const parts = numbers(wide[1]);\n      if (parts.length < 3 || parts.some((part) => Number.isNaN(part))) return null;\n      return { r: parts[0] * 255, g: parts[1] * 255, b: parts[2] * 255, a: parts.length > 3 ? parts[3] : 1 };\n    }\n    return null;\n  };\n  const channel = (value) => {\n    const c = value / 255;\n    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);\n  };\n  const luminance = (color) => 0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b);\n  const over = (top, bottom) => ({\n    r: top.r * top.a + bottom.r * (1 - top.a),\n    g: top.g * top.a + bottom.g * (1 - top.a),\n    b: top.b * top.a + bottom.b * (1 - top.a),\n    a: 1,\n  });\n  const contrast = (foreground, background) => {\n    const a = luminance(foreground);\n    const b = luminance(background);\n    const light = Math.max(a, b);\n    const dark = Math.min(a, b);\n    return (light + 0.05) / (dark + 0.05);\n  };\n  const surfaceOf = (element) => {\n    const stack = [];\n    let node = element;\n    while (node && node.nodeType === 1) {\n      const bg = parseColor(getComputedStyle(node).backgroundColor);\n      if (bg && bg.a > 0) {\n        stack.push(bg);\n        if (bg.a >= 1) break;\n      }\n      node = node.parentElement;\n    }\n    let surface = stack.length && stack[stack.length - 1].a >= 1 ? stack.pop() : { r: 255, g: 255, b: 255, a: 1 };\n    while (stack.length) surface = over(stack.pop(), surface);\n    return surface;\n  };\n  const measure = (element) => {\n    const surface = surfaceOf(element);\n    const own = parseColor(getComputedStyle(element).color) || { r: 0, g: 0, b: 0, a: 1 };\n    const text = own.a >= 1 ? own : over(own, surface);\n    return { ratio: Math.round(contrast(text, surface) * 100) / 100, surface: 'rgb(' + Math.round(surface.r) + ', ' + Math.round(surface.g) + ', ' + Math.round(surface.b) + ')' };\n  };\n\n  const panel = document.querySelector('[data-usage-surface=\"panel\"]');\n  if (!panel) throw new Error('dashboard panel not mounted');\n\n  const plate = parseColor(getComputedStyle(panel).backgroundColor);\n  if (!plate || plate.a < 1) throw new Error('panel plate is not opaque: ' + getComputedStyle(panel).backgroundColor);\n  const rect = panel.getBoundingClientRect();\n  if (rect.height < innerHeight * 0.85) throw new Error('panel plate does not cover the page: ' + Math.round(rect.height) + ' of ' + innerHeight);\n\n  const leaves = [...panel.querySelectorAll('span, a, td, th, p, h3, strong, label, button')]\n    .filter((node) => node.children.length === 0 && node.innerText && node.innerText.trim() !== '');\n  const pick = (pattern) => leaves.find((node) => pattern.test(node.innerText.trim()));\n\n  const anchors = [];\n  const hint = pick(/^余额 (¥|÷)/);\n  if (!hint) throw new Error('KPI runway hint not found');\n  anchors.push(['KPI hint', hint]);\n  const flat = (node) => (node.textContent || '').replace(/\\s+/g, ' ').trim();\n  const pillLabel = [...panel.querySelectorAll('span')]\n    .find((node) => node.children.length > 0 && /^余额\\s*(¥|—)/.test(flat(node)) && !/日均|÷/.test(flat(node)));\n  if (!pillLabel) throw new Error('balance pill not found: ' + [...panel.querySelectorAll('span')].filter((node) => flat(node).startsWith('余额')).map((node) => flat(node).slice(0, 30)).join(' | '));\n  anchors.push(['balance pill label', pillLabel]);\n  const scan = pick(/^扫描 \\d+ 个会话/);\n  if (!scan) throw new Error('footer scan summary not found');\n  anchors.push(['footer scan', scan]);\n  const ledger = pick(/^账本(今日未更新|记录的不是今天)/);\n  if (ledger) anchors.push(['ledger notice', ledger]);\n\n  const chip = document.querySelector('[data-usage-widget] span');\n  if (!chip) throw new Error('sidebar pill not found');\n  const chipFill = parseColor(getComputedStyle(chip).backgroundColor);\n  if (!chipFill || chipFill.a < 1) throw new Error('sidebar pill chip is still translucent: ' + getComputedStyle(chip).backgroundColor);\n\n  const results = anchors.map(([name, node]) => ({ name, text: flat(node).slice(0, 20), ...measure(node) }));\n  const failed = results.filter((row) => row.ratio < 4.5);\n  if (failed.length) {\n    throw new Error('contrast below 4.5:1 — ' + failed.map((row) => row.name + ' ' + row.ratio + ':1 on ' + row.surface).join('; '));\n  }\n\n  // A/B against the glass plate: drop the scoped surface tokens for one\n  // measurement so the same hint falls back to the wallpaper's translucent\n  // plate. The plate has to be what makes the text readable, not the fixture.\n  const glass = measure(hint);\n  panel.removeAttribute('data-usage-surface');\n  const bare = measure(hint);\n  panel.setAttribute('data-usage-surface', 'panel');\n  if (!(bare.ratio < glass.ratio)) {\n    throw new Error('removing the opaque plate did not lower contrast (' + bare.ratio + ':1 vs ' + glass.ratio + ':1) — the check is not measuring the plate');\n  }\n\n  return {\n    plate: getComputedStyle(panel).backgroundColor,\n    anchors: results,\n    hintWithPlate: glass.ratio,\n    hintWithoutPlate: bare.ratio,\n    pillChip: getComputedStyle(chip).backgroundColor,\n  };\n})()"
+      }
+    },
+    {
+      "screenshot": "panel-light-wallpaper"
+    }
+  ]
+}

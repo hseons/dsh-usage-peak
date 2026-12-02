@@ -56,7 +56,7 @@
 
 ## 三、v1.7.1 省钱决策
 
-> 状态：5、6、8 已在 1.7.1 交付；7（会话 Top10）未做。
+> 状态：5、6、8 已在 1.7.1 交付；7（会话 Top10）已在 1.8.0 交付。
 
 ### 5. 缓存 ROI（今日 / 窗口）— 已完成
 
@@ -71,10 +71,12 @@
 - 验收：跨月边界（1 号只有 0 个完整日）回落为「数据不足」；预测值有测试；`?days=` 白名单不变（月度是独立字段，不进窗口枚举）。
 - 工作量：0.5 天。
 
-### 7. 会话排行榜 Top 10 — 待做（下一步）
+### 7. 会话排行榜 Top 10 — 已完成（1.8.0）
 
-- 做法：按 `workspace/sessionId` 聚合花费、tokens、请求数、项目、最后活跃；面板项目表下方加可折叠区块，点击可把该会话的模型构成展开。会话 key 用 `workspace/sessionId`（不含内容），不读取消息正文。
-- 验收：单会话、空会话、损坏文件三种测试；排行榜金额合计等于窗口总额（容差 0.01）。
+- 实际做法：`/data` 增 `sessions: { count, total, otherCost, otherCalls, otherTokens, rows }`，`rows` 为花费降序 Top 10，每行带 `key`/`workspace`/`id`/`createdAt`/`project`/`calls`/`tokens`/`cost`/`firstAt`/`lastAt`/`models`。面板在项目表下方加可折叠区块，展开后点会话可看模型构成；超过 10 个会话补一行「其余 N 个会话」。
+- 与最初计划的一处差异：身份存在索引的**文件条目**上（`session` 字段），不是给每行加字段——一个日志文件只属于一个会话，按行复制会让索引翻倍。因此 `INDEX_VERSION` 2 → 3，旧索引判为 `stale` 并重建一次（本机 2.3 s），且升级不触发「索引损坏」告警。
+- 收尾时补的两处：会话文件读不出来（权限/IO）现在计入 `session-unreadable` 告警，不再让花费静默缺失；`scope=sessions` 导出带 `other` 残差行，CSV 与面板口径一致。
+- 验收：单会话（含索引回读身份）、空会话、损坏文件（截断帧 + 权限拒绝）三种测试；Top 10 + 残差 = 窗口总额（0.01 容差）；HTTP 导出按项目过滤。测试 64 → 73。
 - 工作量：0.5 天。
 
 ### 8. 周同比 — 已完成
@@ -95,6 +97,7 @@
 - 与最初计划的两处差异：失败态没走「env 开关注入 401」，改用 CDP `Network.setBlockedURLs` 在浏览器层拦 `/plugin/dsh-usage-peak/data*`，发布代码里不留 test hook；真浏览器 job 需要 macOS + 已登录 GUI 会话（ego lite 只有 macOS/Windows 安装包），因此 `ui-check.yml` 是手动触发的 self-hosted job，而 flow 配置本身由 `test/ui-check-flow.test.js` 在 `ci.yml` 里守。
 - 验收：`npm run check` 64 条全绿；`npm run uicheck` 四 flow 全 PASS；退出码分支（SKIP 0 / `--require` 2 / `--only` 不匹配 2）各验一次。
 - 后续（2026-12-01）：自建 runner 落地，`ui-check.yml` 从「等一台 runner」变成「点了就真跑」。本机 `mumu-mac-mini` 以 LaunchAgent 常驻在 Aqua 登录会话（标签 `[self-hosted, macOS, dsh-ui-check]`），job 里补了工具链自检、ego 存活兜底、发起前打印「被验的是哪一份工作副本 + 脏状态」、`concurrency` 串行化。仍不挂 `pull_request`：公开仓库给 fork PR 开 self-hosted runner，等于把个人 Mac 交给陌生人执行任意代码。
+- 第五条 flow（2026-12-01）：`test/ui-check/light.json` 补上「浅色自定义壁纸」这一格。起因是手机壁纸那种高亮背景下，beauticode 把宿主 bg 令牌改成半透明玻璃，面板的 KPI hint、账本滞后提示、余额胶囊标签几乎看不见——四条 flow 全 PASS 也发现不了，因为它们都在宿主默认深色底上跑。flow 现在把亮色壁纸与玻璃令牌一起注入，量面板底是否不透明、三个锚点是否 ≥ 4.5:1，并临时摘掉 `data-usage-surface` 再量一次作 A/B，防止把 fixture 的巧合当成修复。修复本身只作用在本插件（`installSurfaceStyle()` 注入 scoped 令牌），不动全局配色。
 
 ### 11. 口径文档 `docs/data-model.md`
 
@@ -104,11 +107,18 @@
 
 - `npm run compat`：读取宿主 `package.json` 的 `@deepseek-ai/dsh` 版本，与 `dsh.compatibility.dshReleases` 对照，不在白名单时打印「未验证版本，请先跑测试」。发布前必跑。
 
+### 13. 发版后核对市场目录（2026-12-02 落地）
+
+- `npm run catalog:check`（`scripts/check-catalog.mjs`）：抓 `https://awesome-dsh-plugin.com/plugins.json` 与 npm `dist-tags.latest`，比对目录里本插件的 `version`。0 = 已同步，1 = 目录落后（等下一次 upstream 日调度），2 = 抓取/解析失败。
+- 为什么要单独一条：upstream `build-site.yml` 只在每天 02:23 UTC（cron `23 2 * * *`）跑一次全量 probe，push 构建故意不 probe 以免打爆 api.npmjs.org 限流。发布完当天抓到的仍是旧快照，属正常滞后；连续两次日调度仍停在旧版本，才去 upstream 仓库看 probe 对 `dsh-usage-peak` 是否报错（tarball 字段解析、包 `exports` 形状）。
+- 市场页本身不显示版本号（`/p/hseons/dsh-usage-peak/` 只有安装命令），`catalog.json` 也不带 `version`；版本口径只看 `plugins.json` 的 `version` 字段。
+- 首轮核对（2026-12-02）：`plugins.json` 快照 `updated: 2026-12-01`，本插件 `version: 1.7.3`，与 npm/registry.npmmirror/腾讯云镜像的 `latest` 一致，1.7.x 已可见。
+
 ## 五、执行顺序
 
 1. **第一刀：1 + 2 合并提交**（都在重写 `collectTurns`，一次改完，避免两次动同一段热路径）。
 2. 3（账本口径）→ 4（价目核对，需人工确认官网）。
-3. 5（缓存 ROI，最便宜、最有说服力）→ 6（月末预测）→ 7（会话排行）→ 8（周同比）。
+3. 5（缓存 ROI，最便宜、最有说服力）→ 6（月末预测）→ 7（会话排行，1.8.0）→ 8（周同比）。
 4. 9（已随 1.7.1 完成）→ 10（已随 1.7.3 完成）→ 11 → 12 收尾，随 v1.8.0 发版（npm + GitHub tag + 市场条目同步）。
 
 总计约 3.5 个工作日，按版本切三刀，每刀独立可发。

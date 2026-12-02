@@ -115,6 +115,26 @@ test('client uses valid CSS color mixing and native keyboard buttons', () => {
   assert.match(source, /window.addEventListener\('storage', sync\)/);
 });
 
+test('client formats session rows as month-day, short id, and an expandable card', () => {
+  const context = {};
+  const start = source.indexOf('    const percent = (value, digits) =>');
+  const stop = source.indexOf('    /** Short numeric countdown', start);
+  vm.runInNewContext(source.slice(start, stop) + '\nthis.api = { monthDay, shortSessionId };', context);
+  // Local wall clock, whatever the test host zone is.
+  const stamp = new Date(2026, 10, 30, 14, 5).getTime();
+  assert.equal(context.api.monthDay(stamp), '11-30 14:05');
+  assert.equal(context.api.monthDay(null), '—');
+  assert.equal(context.api.monthDay(0), '—');
+  assert.equal(context.api.shortSessionId('session-348bd788-aaaa-bbbb'), '348bd788');
+  assert.equal(context.api.shortSessionId('abc'), 'abc');
+  assert.equal(context.api.shortSessionId(''), '');
+
+  // The leaderboard is a real button so keyboard users can open the model split.
+  assert.match(source, /'aria-expanded': expanded \? 'true' : 'false'/);
+  assert.match(source, /'aria-controls': 'usage-sessions'/);
+  assert.match(source, /t\('sessions\.other'\)\.replace\('\{n\}'/);
+});
+
 test('client pricing validation rejects malformed tables and normalizes numeric strings', () => {
   const api = helpers();
   assert.equal(api.validatePricing(null), null);

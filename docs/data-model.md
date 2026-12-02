@@ -9,7 +9,8 @@
 ~/.dsh/sessions/**/session.v4.jsonl.zstd
         │  decodeSessionFile()   zstd 分帧解压
         ▼
-parseSessionMeta()  → 项目（cwd）
+parseSessionMeta()  → 项目（cwd）+ 会话身份（id / createdAt）
+sessionIdentity()   → { key: "<workspace>/<sessionDir>", workspace, id, createdAt }
 parseSessionTurns() → { t, model, input, cache, output }
         │  collectTurns({ now })   增量索引：mtime + size 未变就复用
         ▼
@@ -36,6 +37,7 @@ buildSnapshot()   → /data payload
 | `month` | object | 本月累计与月末预测（见下） |
 | `weekCompare` | object | 本周 vs 上周（见下） |
 | `projects` | Project[] | 窗口内按花费降序；`share` 以 `attributedCost` 为基数 |
+| `sessions` | object | 会话排行榜 Top 10（见下） |
 | `projectOptions` | Project[] | 项目下拉选项，等于全局 `projects` |
 | `selectedProject` | object \| null | 下钻时回填的项目，全局请求为 `null` |
 | `globalTodayCost` | number | 无视项目过滤的今日全站花费 |
@@ -95,9 +97,36 @@ buildSnapshot()   → /data payload
 | `calls` / `previousCalls` | 两周请求数 |
 | `deltaPercent` | `(cost - previousCost) / previousCost`，上周为 0 时为 `null` |
 
+## sessions
+
+会话身份只来自日志路径，不读消息正文：一个 `session.v4.jsonl.zstd` 属于一个会话，所以身份存在索引的**文件条目**上，不占每行的空间。
+
+| 字段 | 含义 |
+| --- | --- |
+| `count` | 窗口内出现的会话总数（含未进 Top 10 的） |
+| `total` | 全部会话花费合计，等于窗口总额 |
+| `rows` | 花费降序 Top 10，见下表 |
+| `otherCost` / `otherCalls` / `otherTokens` | 第 11 名及以后的合计；`rows` + `other` 恒等于 `total`，不留黑洞 |
+
+`rows[]`：
+
+| 字段 | 含义 |
+| --- | --- |
+| `key` | `<workspace 目录名>/<session 目录名>`，无身份的历史行为 `""` |
+| `workspace` / `id` | 工作区分组名 / 会话头里的 `id`（缺失时退回目录名） |
+| `createdAt` | 会话头的 `createdAt`，缺失为 `null` |
+| `project` | `{ key, name, path }` \| `null`，取该会话第一条带项目的请求 |
+| `calls` / `tokens` / `cost` | 窗口内该会话的请求数 / token / 花费 |
+| `firstAt` / `lastAt` | 窗口内首末请求时间 |
+| `models` | `[{ id, label, estimated, calls, cost, tokens }]`，按花费降序；`id: "other"` 表示未知模型估算 |
+
+`otherCost` 用**带符号残差**（`total − shown`）而不是把剩余项再四舍五入一遍：真出现漂移时面板会显示负的「其余」，而不是把差额藏起来。
+
 ## scan
 
-`files` 扫描到的会话文件数、`parsed` 本次重解析数、`reused` 索引复用数、`failed` 解析失败数（下次重试）、`pruned` 过期裁剪行数、`dropped` 已删除文件数、`ms` 耗时、`index` 索引来源（`hit`\|`miss`\|`corrupt`）、`indexFile` 路径、`wrote` 是否回写。
+`files` 扫描到的会话文件数、`parsed` 本次重解析数、`reused` 索引复用数、`failed` 读取失败数（下次重试）、`pruned` 过期裁剪行数、`dropped` 已删除文件数、`ms` 耗时、`index` 索引来源（`hit`\|`miss`\|`stale`\|`corrupt`）、`indexFile` 路径、`wrote` 是否回写。
+
+`stale` 表示索引版本比当前插件旧（升级后的第一次扫描），属于正常重建，不产生告警；`corrupt` 才是文件读不懂。
 
 ## ledger 与滞后
 
@@ -116,11 +145,13 @@ buildSnapshot()   → /data payload
 | `calendar-missing` | 窗口跨到没有节假日数据的年份 | 提示该年按工作日处理 |
 | `no-sessions` | 会话目录为空且没有解析失败 | 说明「读不到日志」，而不是显示 ¥0 |
 | `index-corrupt` | 索引文件损坏，已回退全量扫描 | 提示可以删掉索引 |
+| `session-unreadable` | 有会话文件读不出来（权限/IO），带 `count` | 说明这部分花费未计入 |
 
 ## CSV
 
 `scope=days`：`day,calls,tokens,cost,cost_cache,cost_miss,cost_out,cache_saved,peak_cost,valley_cost,saving_if_valley,peak_share,hit_rate,holiday`
 `scope=projects`：`project,path,calls,tokens,cost,peak_cost,share`
+`scope=sessions`：`session,workspace,session_id,project,calls,tokens,cost,first_at,last_at`；超过 10 个会话时追加一行 `other`（`session` 列为 `other`，带合计与残差）。
 
 以 `= + - @` 开头的单元格会被前置 `'`，防止表格软件当公式执行。
 
@@ -129,9 +160,10 @@ buildSnapshot()   → /data payload
 `~/.dsh/cache/dsh-usage-peak/index.json`：
 
 ```json
-{ "version": 2, "files": { "/abs/session.v4.jsonl.zstd": { "mtimeMs": 1, "size": 2, "project": {"key":"","name":"","path":""}, "rows": [[t, "model", input, cache, output]] } } }
+{ "v": 3, "savedAt": 1, "files": { "/abs/session.v4.jsonl.zstd": { "mtimeMs": 1, "size": 2, "project": {"key":"","name":"","path":""}, "session": {"key":"","workspace":"","id":"","createdAt":null}, "rows": [[t, "model", input, cache, output]] } } }
 ```
 
-- 版本不符、JSON 损坏、文件不存在 → 当作没有索引，全量重扫后可覆盖。
+- 版本不符（`stale`）、JSON 损坏（`corrupt`）、文件不存在（`miss`）→ 当作没有索引，全量重扫后覆盖。
+- v3 相比 v2 多存了 `session`：会话身份按文件存一份，不是每行一份（一行 5 个字段已经够紧，复制 4 个身份字段会让索引翻倍）。升级到 v3 时旧索引被判为 `stale` 并重建一次，本机约 2.3 s。
 - 超过 35 天的行在读取时按调用方给的 `now` 裁剪；文件整体超过 20 MB 时按 `mtime` 淘汰四分之一。
 - 索引只存 token 数与模型名，不存消息正文。

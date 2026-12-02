@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.8.0
+
+- 修复浅色自定义壁纸下的对比度：beauticode 之类的插件会把 body 上的 `--dsw-alias-bg-*` 令牌整片改写成半透明玻璃（亮色 tone 时是 `rgba(255,255,255,.28)`），浅色壁纸透上来以后，KPI hint（`余额 ¥18.91 · 日均 ¥8.61`）、账本滞后提示、余额胶囊上的「余额」标签基本看不见。现在面板根容器与侧栏胶囊各带 `data-usage-surface`，由 `installSurfaceStyle()` 注入一段**只作用于本插件**的令牌覆盖：亮色铺 `neutral-bluish-00/55` 实底并把 tertiary 提到 secondary（白底上 tertiary 只有约 3.8:1），暗色铺 `950/875/850`，全部带 literal fallback，宿主没有静态色板时仍是实底。没有动全局配色，宿主自己的玻璃卡片照旧。
+- 侧栏胶囊的底色从「报警时 tint、否则 transparent」改为「报警时 `color-mix(walletTone 14%, layer1)`、否则 `layer1`」：侧栏行本身是玻璃，透明胶囊等于让标签直接压在壁纸上。
+- 新增第五条 UI 验收 flow `test/ui-check/light.json`：注入忠实复刻 beauticode light tone 的玻璃令牌 + 亮色渐层壁纸，然后量面板底是否不透明、KPI hint / 余额胶囊 / 页脚扫描行的对比度是否 ≥ 4.5:1、侧栏胶囊是否实心，并做一次「临时移除 `data-usage-surface` 后同一段文字必须更差」的 A/B——避免把 fixture 的巧合当成修复。颜色解析同时支持 `color-mix()` 序列化出的 `color(srgb …)`。
+- 新增 `test/surface-contrast.test.js`（5 条）：令牌块内不许出现 `rgba()`/`transparent`、静态色板引用必须带 literal fallback、暗色覆盖排在亮色默认之后（同特异性下才生效）、`installSurfaceStyle` 只插一个 style 且能被 disposer 摘掉、面板根/胶囊/`ctx.effect` 都挂着属性，以及 light flow 保留 4.5 与 A/B 的牙齿。
+- 测试 64 → 81：新增 5 条对比度测试（`test/surface-contrast.test.js`）、8 条会话/索引测试与 1 条客户端断言。
+- 新增「会话排行 Top 10」：项目表下方的可折叠区块，按 `工作区目录/会话目录` 聚合窗口内的花费、tokens、请求数与末次活跃时间，展开后点会话可看它的模型构成（`flash`/`pro`/`other`，估算值带 `≈`）。身份只来自日志路径，从不读消息正文。
+- `/data` 新增 `sessions: { count, total, otherCost, otherCalls, otherTokens, rows }`：`rows` 是花费降序前 10，`otherCost` 是第 11 名及以后的合计，用带符号残差 `total − shown` 计算，因此「排行 + 其余」恒等于窗口总额，不留黑洞。没有会话身份的旧 turn 归到一行 `key: ""` 的未知会话，不丢金额。
+- 索引结构升级：`INDEX_VERSION` 2 → 3，会话身份存在**文件条目**上（`session` 字段），不是给每行加字段——一个日志文件只属于一个会话，按行复制会让索引体积翻倍。旧索引现在判为 `stale`（正常重建一次，本机 2.3 s）而不是 `corrupt`，升级后不会再弹一次「索引损坏，本次回退为全量解析」的假告警。
+- 新增 `session-unreadable` 告警：会话文件读不出来（权限/IO 抖动）时列出数量，告诉用户这部分花费没算进去，而不是让数字静默偏小。
+- 新增 `scope=sessions` CSV 导出（`session,workspace,session_id,project,calls,tokens,cost,first_at,last_at`），超过 10 个会话时末尾追加 `other` 行；面板会话区块右上角直接给下载入口，跟随当前窗口、项目筛选与自定义价目。
+- 修掉一个真回归：`collectTurns` 里新增的 `const session = sessionIdentity(...)` 与循环变量 `session` 同名，触发 TDZ，整段 `try` 被 catch 吞掉、每个文件都记一次 `failed`、面板显示 ¥0。现在改名 `identity`，并由新增的索引/会话测试守住。
+- 会话/索引测试共 8 条：单会话（含索引回读身份）、空会话、损坏文件（截断帧 + 权限拒绝）、v2 索引判 stale 后重建、Top 10 与残差对账、会话 CSV 与项目过滤。
+- 新增第六条 UI 验收 flow `test/ui-check/sessions.json`：断言排行默认收起且只有「花费最高」摘要、展开后行数 ≤ 10 且金额单调不增、点行展开模型构成后再点收起、`/data` 里 `rows + otherCost == sessions.total == 项目合计`（容差 0.01）、会话 key 是「工作区/会话」形状且 id 只由目录名/uuid 构成。`run.mjs` 与 `test/ui-check-flow.test.js` 的流程名单同步登记。
+
 ## 1.7.3
 
 - UI 验收从「手工起服务 + 手工改源码造失败态」变成一条命令：`npm run uicheck`（`test/ui-check/run.mjs`）自己起一个 `--port 0` 的临时 DSH Web、从启动日志取端口与 root token、用 token 换会话 cookie 自检 `/data`，再逐条跑完四条 flow，最后关掉这个实例并打印汇总。之前必须先在 59312 上常驻一个实例并手工登录，端口一换就得回去改四份 json。

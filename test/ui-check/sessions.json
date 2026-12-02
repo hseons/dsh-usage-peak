@@ -1,0 +1,49 @@
+{
+  "name": "dsh-usage-peak 1.8.0 · 会话排行 Top 10",
+  "baseUrl": "http://127.0.0.1:59312",
+  "timeout": 40000,
+  "ignoreUrls": [
+    "__beauticode",
+    "/plugins/events"
+  ],
+  "permissions": [
+    {
+      "name": "notifications",
+      "setting": "denied"
+    }
+  ],
+  "initScripts": [
+    "try { localStorage.setItem('dsh-startup-screen:day', new Date().toISOString().slice(0, 10)); sessionStorage.setItem('dsh-startup-screen:shown', '1'); } catch (e) {}",
+    "try { if (typeof Notification !== \"undefined\") { Object.defineProperty(Notification, \"permission\", { get: () => \"denied\", configurable: true }); Notification.requestPermission = () => Promise.resolve(\"denied\"); } } catch (e) {}"
+  ],
+  "steps": [
+    {
+      "goto": "/"
+    },
+    {
+      "waitFor": "[data-usage-widget]"
+    },
+    {
+      "click": "[data-usage-widget]",
+      "labelText": "从侧栏胶囊打开用量面板"
+    },
+    {
+      "waitForText": "本月累计"
+    },
+    {
+      "expectText": [
+        "body",
+        "会话排行 Top 10"
+      ]
+    },
+    {
+      "evaluate": {
+        "name": "会话排行：折叠态、展开、模型构成、金额降序与总额对账",
+        "fn": "\n(async () => {\n  const text = () => document.body.innerText;\n  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));\n  const panel = () => document.getElementById('usage-sessions');\n  const toggle = () => [...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-controls') === 'usage-sessions');\n\n  const card = toggle();\n  if (!card) throw new Error('会话排行卡片（切换按钮）没渲染出来');\n  if (card.getAttribute('aria-expanded') !== 'false') throw new Error('会话排行默认应该是收起的');\n  if (panel()) throw new Error('收起状态下不应该存在 usage-sessions 面板');\n  if (!text().includes('花费最高：')) throw new Error('收起状态下应该显示「花费最高」摘要');\n  if (!text().includes('会话排行 Top 10')) throw new Error('卡片标题缺失');\n\n  card.click();\n  await sleep(150);\n  const open = toggle();\n  if (open.getAttribute('aria-expanded') !== 'true') throw new Error('点开之后 aria-expanded 不是 true');\n  if (!open.textContent.includes('收起')) throw new Error('展开后按钮文案没有变成「收起」');\n  const box = panel();\n  if (!box) throw new Error('展开后没有 usage-sessions 面板');\n\n  const rows = [...box.querySelectorAll('tbody tr')].filter((tr) => tr.querySelector('button[aria-expanded]'));\n  if (!rows.length) throw new Error('会话表格没有数据行');\n  if (rows.length > 10) throw new Error('会话表格超过 10 行：' + rows.length);\n\n  const first = rows[0].querySelector('button[aria-expanded]');\n  if (!first.textContent.trim()) throw new Error('首行会话没有名字');\n  if (!/\\d{2}-\\d{2} \\d{2}:\\d{2}/.test(rows[0].innerText)) throw new Error('首行缺少末次活跃时间：' + rows[0].innerText);\n  if (!rows[0].innerText.match(/¥[\\d,]+\\.[\\d]{2}/)) throw new Error('首行没有花费金额');\n\n  // 逐行金额降序：排行必须是单调不增的，否则「Top 10」名不副实。\n  const costs = rows.map((row) => {\n    const hit = row.innerText.match(/¥\\s*([\\d,]+\\.\\d{2})/);\n    return hit ? Number(hit[1].replace(/,/g, '')) : 0;\n  });\n  for (let i = 1; i < costs.length; i += 1) {\n    if (costs[i] > costs[i - 1] + 0.001) throw new Error('排行不是金额降序：' + costs.join(','));\n  }\n\n  first.click();\n  await sleep(150);\n  if (!panel().innerText.includes('模型构成')) throw new Error('点开首行没有显示「模型构成」');\n  if (first.getAttribute('aria-expanded') !== 'true') throw new Error('首行展开后 aria-expanded 不是 true');\n  first.click();\n  await sleep(120);\n  if (panel().innerText.includes('模型构成')) throw new Error('再次点击没有收起模型构成');\n\n  const feed = await fetch('/plugin/dsh-usage-peak/data?days=14', { headers: { accept: 'application/json' } }).then((r) => r.json());\n  const sessions = feed.sessions;\n  if (!sessions || !Array.isArray(sessions.rows)) throw new Error('/data 缺 sessions.rows');\n  const shown = sessions.rows.reduce((sum, row) => sum + row.cost, 0) + sessions.otherCost;\n  if (Math.abs(shown - sessions.total) > 0.01) throw new Error('排行合计与窗口总额对不上：' + shown + ' vs ' + sessions.total);\n  // 窗口总额只能拿同一窗口的项目合计来对：week.cost 是本周，窗口是 14 天，两者本来就不同。\n  const projectTotal = (feed.projects || []).reduce((sum, project) => sum + project.cost, 0);\n  if (Math.abs(sessions.total - projectTotal) > 0.01) throw new Error('sessions.total 与项目合计对不上：' + sessions.total + ' vs ' + projectTotal);\n  if (sessions.rows.length > 10) throw new Error('/data 返回超过 10 个会话');\n  for (const row of sessions.rows) {\n    if (!row.key) continue;\n    if (!/^[\\w.-]+$/.test(row.id || '')) throw new Error('会话 id 形状异常（应当是来自目录名/uuid）：' + row.id);\n    if (!row.key.includes('/')) throw new Error('会话 key 不是「工作区/会话」形状：' + row.key);\n  }\n  return { rows: sessions.rows.length, count: sessions.count, total: sessions.total, other: sessions.otherCost, top: sessions.rows[0].key, dom: costs };\n})()\n"
+      }
+    },
+    {
+      "screenshot": "sessions"
+    }
+  ]
+}

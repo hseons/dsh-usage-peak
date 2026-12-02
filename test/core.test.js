@@ -27,6 +27,7 @@ import {
   parseSessionMeta,
   parseSessionTurns,
   priceFor,
+  sessionIdentity,
   projectInfo,
   walletSummary,
 } from '../index.js';
@@ -334,14 +335,39 @@ test('window edges stay stable across a day boundary', () => {
   assert.equal(now - bj(2026, 11, 10, 0, 0), 1);
 });
 
-test('parseSessionMeta reads cwd from the session header only', () => {
+test('parseSessionMeta reads cwd and identity from the session header only', () => {
   const text = [
-    '{"type":"session","version":4,"id":"s1","cwd":"/Users/me/projects/alpha"}',
+    '{"type":"session","version":4,"id":"s1","createdAt":1795931622362,"cwd":"/Users/me/projects/alpha"}',
     '{"type":"assistant/message","time":1}',
   ].join('\n');
-  assert.deepEqual(parseSessionMeta(text), { cwd: '/Users/me/projects/alpha' });
-  assert.deepEqual(parseSessionMeta('{"type":"assistant/message"}'), { cwd: null });
-  assert.deepEqual(parseSessionMeta('not json'), { cwd: null });
+  assert.deepEqual(parseSessionMeta(text), {
+    cwd: '/Users/me/projects/alpha',
+    id: 's1',
+    createdAt: 1795931622362,
+  });
+  assert.deepEqual(parseSessionMeta('{"type":"assistant/message"}'), { cwd: null, id: null, createdAt: null });
+  assert.deepEqual(parseSessionMeta('not json'), { cwd: null, id: null, createdAt: null });
+});
+
+test('sessionIdentity keys on workspace and directory name, never on message content', () => {
+  assert.deepEqual(sessionIdentity('--Users-me-alpha--', 'session-abc', { id: 'uuid-1', createdAt: 42 }), {
+    key: '--Users-me-alpha--/session-abc',
+    workspace: '--Users-me-alpha--',
+    id: 'uuid-1',
+    createdAt: 42,
+  });
+  // Header missing or corrupt: the directory name is still a stable identity.
+  assert.deepEqual(sessionIdentity('--Users-me-alpha--', 'session-def', { id: null, createdAt: null }), {
+    key: '--Users-me-alpha--/session-def',
+    workspace: '--Users-me-alpha--',
+    id: 'session-def',
+    createdAt: null,
+  });
+  // Two workspaces may hold the same directory name; the key must not collide.
+  assert.notEqual(
+    sessionIdentity('--w1--', 'session-abc', {}).key,
+    sessionIdentity('--w2--', 'session-abc', {}).key,
+  );
 });
 
 test('projectInfo prefers cwd and decodes the workspace slug fallback', () => {
@@ -398,6 +424,66 @@ test('aggregateTurns groups window spend by project, sorted by cost', () => {
   );
   assert.ok(Math.abs(agg.projects[0].share - 0.6) < 1e-12);
   assert.ok(Math.abs(agg.projects[1].share - 0.4) < 1e-12);
+});
+
+test('the session leaderboard ranks top 10 and reconciles with the window total', () => {
+  const now = bj(2026, 11, 10, 12, 0);
+  const project = { key: '/alpha', name: 'alpha', path: '/alpha' };
+  // Valley tariff: one token-million costs ¥1, so session i costs i and the
+  // twelve sessions add up to ¥78.
+  const turns = [];
+  for (let i = 1; i <= 12; i += 1) {
+    turns.push({
+      t: bj(2026, 11, 10, 8, 0),
+      model: 'deepseek-flash',
+      input: i * 1e6,
+      cache: 0,
+      output: 0,
+      project,
+      session: { key: `--w--/session-${i}`, workspace: '--w--', id: `id-${i}`, createdAt: i },
+    });
+  }
+
+  const agg = aggregateTurns(turns, { now, days: 7 });
+  assert.equal(agg.sessions.count, 12);
+  assert.equal(agg.sessions.rows.length, 10);
+  assert.equal(agg.sessions.total, 78);
+  assert.deepEqual(
+    agg.sessions.rows.map((row) => row.cost),
+    [12, 11, 10, 9, 8, 7, 6, 5, 4, 3],
+  );
+  assert.equal(agg.sessions.otherCost, 3);
+  assert.equal(agg.sessions.otherCalls, 2);
+  assert.equal(agg.sessions.otherTokens, 3_000_000);
+  const shown = agg.sessions.rows.reduce((sum, row) => sum + row.cost, 0) + agg.sessions.otherCost;
+  assert.ok(Math.abs(shown - agg.attributedCost) < 0.01, 'top rows plus the residual must equal the window total');
+  assert.ok(Math.abs(agg.sessions.total - agg.attributedCost) < 0.01);
+});
+
+test('a session row keeps its own span, project, and model split', () => {
+  const now = bj(2026, 11, 10, 12, 0);
+  const project = { key: '/alpha', name: 'alpha', path: '/alpha' };
+  const session = { key: '--w--/session-a', workspace: '--w--', id: 'id-a', createdAt: 7 };
+  const turns = [
+    { t: bj(2026, 11, 10, 8, 0), model: 'deepseek-flash', input: 1e6, cache: 0, output: 0, project, session },
+    { t: bj(2026, 11, 10, 9, 0), model: 'deepseek-pro', input: 1e6, cache: 0, output: 0, project, session },
+    // A turn without identity is reported as one unknown row, never merged away.
+    { t: bj(2026, 11, 10, 10, 0), model: 'deepseek-flash', input: 1e6, cache: 0, output: 0, project },
+  ];
+
+  const agg = aggregateTurns(turns, { now, days: 7 });
+  assert.equal(agg.sessions.count, 2);
+  const known = agg.sessions.rows.find((row) => row.key === '--w--/session-a');
+  assert.equal(known.calls, 2);
+  assert.equal(known.tokens, 2_000_000);
+  assert.equal(known.createdAt, 7);
+  assert.deepEqual(known.project, project);
+  assert.equal(known.firstAt, bj(2026, 11, 10, 8, 0));
+  assert.equal(known.lastAt, bj(2026, 11, 10, 9, 0));
+  assert.deepEqual(known.models.map((model) => model.id).sort(), ['flash', 'pro']);
+  const unknown = agg.sessions.rows.find((row) => row.key === '');
+  assert.equal(unknown.calls, 1);
+  assert.equal(unknown.id, '');
 });
 
 test('walletSummary levels follow the 7-day and 3-day runways', () => {
@@ -631,6 +717,15 @@ test('HTTP data and CSV routes decode project once, filter exports, and preserve
   assert.ok(text.includes(filterAlpha.key));
   assert.ok(!text.includes(filterBeta.key));
   assert.equal(text.trim().split('\n').length, 2);
+  const sessionsCsv = await app.request('export.csv', `/plugin/dsh-usage-peak/export.csv?days=7&scope=sessions&project=${project}`);
+  assert.equal(sessionsCsv.statusCode, 200);
+  const sessionsText = sessionsCsv.body.toString('utf8').replace(/^\uFEFF/, '').trim();
+  const sessionLines = sessionsText.split('\n');
+  assert.equal(sessionLines[0], 'session,workspace,session_id,project,calls,tokens,cost,first_at,last_at');
+  // Filtering by project must narrow the leaderboard to that project's sessions.
+  assert.equal(sessionLines.length, 2);
+  assert.ok(sessionLines[1].startsWith('workspace-0/session,workspace-0,'));
+  assert.ok(sessionLines[1].includes('alpha + 100% & #'));
   const daily = await app.request('export.csv', `/?days=7&project=${project}`);
   assert.ok(daily.body.toString('utf8').includes(buildCsv(payload, 'days')));
   const unknown = await app.request('data', '/?project=%2Fmissing&fresh=1');
@@ -773,9 +868,14 @@ function sessionTree(t, files) {
   t.mock.method(os, 'homedir', () => dir);
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   for (const [index, spec] of files.entries()) {
-    const session = path.join(dir, '.dsh/sessions', spec.workspace || `workspace-${index}`, 'session');
+    const session = path.join(dir, '.dsh/sessions', spec.workspace || `workspace-${index}`, spec.name || 'session');
     fs.mkdirSync(session, { recursive: true });
-    const lines = [JSON.stringify({ type: 'session', cwd: spec.cwd || `/repo/${index}` })];
+    const header = { type: 'session', cwd: spec.cwd || `/repo/${index}` };
+    if (spec.id) {
+      header.id = spec.id;
+      header.createdAt = spec.createdAt || 0;
+    }
+    const lines = [JSON.stringify(header)];
     for (const turn of spec.turns) {
       lines.push(
         JSON.stringify({
@@ -856,6 +956,153 @@ test('rows older than the retention window are pruned relative to the requested 
   assert.equal(rows.length, 1);
 });
 
+test('collectTurns attaches one session identity per file and the snapshot ranks it', (t) => {
+  const now = bj(2026, 11, 10, 10);
+  sessionTree(t, [
+    { name: 'session-alpha', id: 'aaaaaaaa-1111', createdAt: 1_700_000_000_000, turns: [{ t: now - 3_600_000, input: 2e6 }] },
+  ]);
+
+  const turns = collectTurns({ now });
+  assert.equal(turns.length, 1);
+  assert.deepEqual(turns[0].session, {
+    key: 'workspace-0/session-alpha',
+    workspace: 'workspace-0',
+    id: 'aaaaaaaa-1111',
+    createdAt: 1_700_000_000_000,
+  });
+
+  // Second read comes from the index: the identity must survive the round trip.
+  const data = buildSnapshot({ now, days: 7, fresh: true });
+  assert.equal(getScanStats().reused, 1);
+  assert.equal(data.sessions.count, 1);
+  assert.equal(data.sessions.otherCost, 0);
+  const row = data.sessions.rows[0];
+  assert.equal(row.key, 'workspace-0/session-alpha');
+  assert.equal(row.id, 'aaaaaaaa-1111');
+  assert.equal(row.calls, 1);
+  assert.equal(row.tokens, 2_000_000);
+  assert.equal(row.firstAt, row.lastAt);
+  assert.equal(row.models.length, 1);
+  assert.equal(row.models[0].id, 'flash');
+  assert.ok(Math.abs(row.cost - data.week.cost) < 0.01, 'the only session must account for the whole window');
+});
+
+test('a truncated session file costs its own rows, not the healthy ones', (t) => {
+  const now = bj(2026, 11, 10, 10);
+  const dir = sessionTree(t, [
+    { name: 'good', turns: [{ t: now - 60_000, input: 1e6 }] },
+    { name: 'truncated', turns: [{ t: now - 60_000, input: 5e6 }] },
+  ]);
+  const broken = path.join(dir, '.dsh/sessions/workspace-1/truncated/session.v4.jsonl.zstd');
+  const buf = fs.readFileSync(broken);
+  fs.writeFileSync(broken, buf.subarray(0, Math.max(1, Math.floor(buf.length / 2))));
+
+  const turns = collectTurns({ now });
+  assert.equal(turns.length, 1, 'a broken frame must not take the healthy file down with it');
+  assert.equal(turns[0].session.key, 'workspace-0/good');
+  assert.equal(getScanStats().files, 2);
+  assert.equal(getScanStats().failed, 0, 'a truncated frame degrades to zero rows instead of throwing');
+
+  const data = buildSnapshot({ now, days: 7, fresh: true });
+  assert.equal(data.sessions.count, 1);
+  assert.equal(data.sessions.rows.length, 1);
+});
+
+test('an unreadable session file is counted and surfaced as a warning', (t) => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    t.skip('running as root: file permissions do not deny reads');
+    return;
+  }
+  const now = bj(2026, 11, 10, 10);
+  const dir = sessionTree(t, [
+    { name: 'good', turns: [{ t: now - 60_000, input: 1e6 }] },
+    { name: 'locked', turns: [{ t: now - 60_000, input: 9e6 }] },
+  ]);
+  const locked = path.join(dir, '.dsh/sessions/workspace-1/locked/session.v4.jsonl.zstd');
+  fs.chmodSync(locked, 0o000);
+  t.after(() => {
+    try {
+      fs.chmodSync(locked, 0o600);
+    } catch {
+      /* the temp tree is removed anyway */
+    }
+  });
+
+  const turns = collectTurns({ now });
+  assert.equal(turns.length, 1);
+  assert.equal(getScanStats().failed, 1);
+  const data = buildSnapshot({ now, days: 7, fresh: true });
+  const warning = data.warnings.find((entry) => entry.code === 'session-unreadable');
+  assert.ok(warning, 'hidden spend must be explained, not silently missing');
+  assert.equal(warning.count, 1);
+});
+
+test('an index written by an older plugin version is rebuilt instead of trusted', (t) => {
+  const now = bj(2026, 11, 10, 10);
+  const dir = sessionTree(t, [{ turns: [{ t: now - 60_000, input: 1e6 }] }]);
+  const indexFile = path.join(dir, '.dsh/cache/dsh-usage-peak/index.json');
+  fs.mkdirSync(path.dirname(indexFile), { recursive: true });
+  const file = path.join(dir, '.dsh/sessions/workspace-0/session/session.v4.jsonl.zstd');
+  fs.writeFileSync(
+    indexFile,
+    JSON.stringify({
+      v: 2,
+      savedAt: now,
+      files: {
+        [file]: {
+          mtimeMs: 1,
+          size: 1,
+          project: { key: '/stale', name: 'stale', path: '/stale' },
+          rows: [[now - 1000, 'deepseek-flash', 1, 0, 0]],
+        },
+      },
+    }),
+  );
+
+  const turns = collectTurns({ now });
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].project.name, '0', 'the stale v2 project must not survive');
+  assert.equal(turns[0].session.key, 'workspace-0/session', 'v2 rows carry no identity, so they are rescanned');
+  const scan = getScanStats();
+  assert.equal(scan.index, 'stale', 'an upgrade is not corruption and must not warn');
+  assert.equal(scan.parsed, 1);
+  assert.equal(scan.reused, 0);
+  const data = buildSnapshot({ now, days: 7, fresh: true });
+  assert.ok(!data.warnings.some((warning) => warning.code === 'index-corrupt'));
+});
+
+test('the session CSV export lists ranked rows plus the residual', () => {
+  const payload = {
+    sessions: {
+      count: 12,
+      total: 78,
+      otherCost: 3,
+      otherCalls: 5,
+      otherTokens: 7_000_000,
+      rows: [
+        {
+          key: '--w--/session-12',
+          workspace: '--w--',
+          id: 'id-12',
+          project: { key: '/alpha', name: 'alpha', path: '/alpha' },
+          calls: 2,
+          tokens: 12_000_000,
+          cost: 12,
+          firstAt: 1,
+          lastAt: 2,
+        },
+      ],
+    },
+  };
+  const lines = buildCsv(payload, 'sessions').trim().split('\n');
+  assert.equal(lines[0], 'session,workspace,session_id,project,calls,tokens,cost,first_at,last_at');
+  const body = lines.slice(1).join('\n');
+  assert.ok(body.includes('id-12'));
+  assert.ok(body.includes('alpha'));
+  assert.ok(body.includes('other'));
+  assert.ok(body.includes('3'));
+});
+
 test('cache savings count the hit-versus-miss difference under any tariff', () => {
   const now = bj(2026, 11, 10, 10);
   const offset = isPeakAt(now) ? 1 : 0;
@@ -882,6 +1129,14 @@ test('an empty session tree explains itself instead of pretending zero spend', (
   const data = buildSnapshot({ now, days: 7, fresh: true });
   assert.equal(data.scan.files, 0);
   assert.ok(data.warnings.some((warning) => warning.code === 'no-sessions'));
+  assert.deepEqual(data.sessions, {
+    count: 0,
+    total: 0,
+    otherCost: 0,
+    otherCalls: 0,
+    otherTokens: 0,
+    rows: [],
+  });
   assert.equal(data.today.cost, 0);
   assert.equal(data.ledger.ok, false);
 });
