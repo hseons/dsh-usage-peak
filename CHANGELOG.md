@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布
+
+- `npm run catalog:check` 不再只吐一句「目录落后」：新增 `scripts/catalog-verdict.mjs` 纯判定，把落后分成 `not-yet-probed`（上游最后一次成功 probe 早于本版本发布 → 等下一次 02:23 UTC 日调度）、`probe-missed`（发版后上游已成功跑过 probe 仍是旧版本 → 去 upstream `build-site.yml` 看 probe 对本包报错）、`unknown-probe`（GitHub API 拿不到调度时间 → 明说无法判断，不假装在等）三种，并打印 npm 发布时间与上游最后一次成功 probe 的时间。退出码契约不变：0/1/2。
+- 新增 `DSH_PROBE_TIMEOUT_MS`（默认 15 s）与 `DSH_PROBE_RUNS_URL`：调度时间是辅助信息，查不到只降低结论精度，不影响退出码，也不会让脚本多挂 10 分钟。
+- 抓取超时（退出 2）时直接打印可复制的 `DSH_CATALOG_TIMEOUT_MS=<3×> npm run catalog:check`。
+- 新增 `test/catalog-verdict.test.js`（8 条）与 `test/catalog-check-cli.test.js`（4 条，起本地 HTTP 服务真跑脚本，覆盖同步 / 未 probe / 已 probe 仍落后 / runs 卡死 / 超时提示 / 目录缺条目 / 目录缺 version / 404）。测试 81 → 92。
+
 ## 1.8.0
 
 - 修复浅色自定义壁纸下的对比度：beauticode 之类的插件会把 body 上的 `--dsw-alias-bg-*` 令牌整片改写成半透明玻璃（亮色 tone 时是 `rgba(255,255,255,.28)`），浅色壁纸透上来以后，KPI hint（`余额 ¥18.91 · 日均 ¥8.61`）、账本滞后提示、余额胶囊上的「余额」标签基本看不见。现在面板根容器与侧栏胶囊各带 `data-usage-surface`，由 `installSurfaceStyle()` 注入一段**只作用于本插件**的令牌覆盖：亮色铺 `neutral-bluish-00/55` 实底并把 tertiary 提到 secondary（白底上 tertiary 只有约 3.8:1），暗色铺 `950/875/850`，全部带 literal fallback，宿主没有静态色板时仍是实底。没有动全局配色，宿主自己的玻璃卡片照旧。
