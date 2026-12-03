@@ -118,6 +118,7 @@
 - 市场页本身不显示版本号（`/p/hseons/dsh-usage-peak/` 只有安装命令），`catalog.json` 也不带 `version`；版本口径只看 `plugins.json` 的 `version` 字段。
 - 首轮核对（2026-12-02，1.7.x）：`plugins.json` 快照 `updated: 2026-12-01`，本插件 `version: 1.7.3`，与 npm/registry.npmmirror/腾讯云镜像的 `latest` 一致，1.7.x 已可见。
 - 1.8.0 核对（2026-12-02 21:36 CST）：npm `latest = 1.8.0`（`2026-12-02T13:00:24.772Z` 发布）、npmmirror 与腾讯云镜像同为 1.8.0、GitHub release `v1.8.0`（`2026-12-02T13:02:09Z`）与 tag 指向 `864ee6a` 齐备；目录仍是 `updated: 2026-12-01` / `1.7.3`，上游最后一次成功 probe 为 `2026-12-02T02:37:30Z`，早于发布 623 分钟 → 判 `not-yet-probed`。下一次日调度 2026-12-03 02:23 UTC（北京 10:23）后再跑一次；若届时仍是 1.7.3 且 `last probe run` 已晚于发布时间，就按 `probe-missed` 去上游查日志。
+- 1.8.0 复核对（2026-12-03 19:10 CST，第二次日调度后）：目录 `updated: 2026-12-02`、本插件 `version: 1.8.0`，`npm run catalog:check` 退出 0（`OK：市场目录已同步`）；上游 `build-site` 在 `2026-12-03T02:39:05Z` 那次运行 `success`，市场页 `last-modified` 为 `2026-12-03T06:58:29Z`。一次调度即追平，未出现 `probe-missed`，不需要动上游。
 - 抓取开销：`plugins.json` 约 20 MB（gzip 约 5 MB），本机满速抓一次约 6–7 分钟；`DSH_CATALOG_TIMEOUT_MS`（默认 600 000）可放宽，超时退出 2 时会直接打印该命令。
 - 测试：`test/catalog-verdict.test.js`（8 条，纯判定）与 `test/catalog-check-cli.test.js`（4 条，真起本地 HTTP 服务跑脚本，覆盖同步/未 probe/已 probe 仍落后/runs 卡死/超时提示/目录缺条目/目录缺 version/404）。
 

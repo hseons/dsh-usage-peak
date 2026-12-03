@@ -36,7 +36,12 @@ export function report(result, { npmLatest, catalogVersion, catalogUpdated, publ
   lines.push(`npm latest      : ${npmLatest || 'unknown'}${publishAt ? `  (published ${at(publishAt)})` : ''}`);
   lines.push(`catalog version : ${catalogVersion || 'unknown'}`);
   lines.push(`catalog updated : ${catalogUpdated || 'unknown'}`);
-  lines.push(`last probe run  : ${at(lastProbeAt)}`);
+  // 已同步时脚本根本不查上游调度，别印一个会被误读成失败的 unknown。
+  lines.push(
+    result.state === 'synced'
+      ? 'last probe run  : skipped（已同步，不需要）'
+      : `last probe run  : ${at(lastProbeAt)}`,
+  );
 
   switch (result.state) {
     case 'synced':

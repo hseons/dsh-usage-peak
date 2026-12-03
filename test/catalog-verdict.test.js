@@ -14,6 +14,9 @@ test('目录版本追上 npm：synced，退出 0', () => {
   assert.deepEqual(r, { state: 'synced', synced: true });
   const lines = report(r, { npmLatest: '1.8.0', catalogVersion: '1.8.0', catalogUpdated: '2026-12-03', publishAt: PUBLISHED, lastProbeAt: BEFORE });
   assert.ok(lines.some((l) => l.includes('已同步')));
+  // 已同步时不查上游 runs，别印 unknown 误导读者。
+  assert.ok(lines[3].includes('skipped'), lines[3]);
+  assert.doesNotMatch(lines[3], /unknown/);
 });
 
 test('发版后还没跑过 probe：not-yet-probed，明确说等下一次日调度', () => {
